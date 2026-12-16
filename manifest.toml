@@ -1,9 +1,17 @@
-id = "hello-rust"
-version = "1.2.0"
-icon = "plugin:hello"
-kinds = ["example.hello-rust"]
-hosts = ["postman-echo.com"]
-http_credential = true
+id = "capacities"
+version = "0.1.0"
+kinds = ["capacities.write"]
+hosts = ["api.capacities.io"]
+icon = "notebook-pen"
 
-[icons]
-hello = "assets/hello.svg"
+[[credential_types]]
+id = "account"
+label = "Capacities"
+origin = "https://api.capacities.io"
+fields = [{ name = "token", label = "API token", secret = true }]
+auth = { kind = "bearer", token = "token" }
+
+[[credential_bindings]]
+type = "account"
+kinds = ["capacities.write"]
+required = true

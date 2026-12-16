@@ -1,348 +1,241 @@
-use serde_json::{Map, Value, json};
-use wormation_plugin_sdk::guest::wormation::node::host::{
-    self, HttpRequest, LogLevel,
-};
+use chrono::NaiveDate;
+use guest::wormation::node::host::{self, HttpRequest, HttpResponse};
+use serde_json::{Value, json};
+use url::Url;
+use uuid::Uuid;
 use wormation_plugin_sdk::guest::{self, Context, Descriptor, NodeError, NodeResult, PortItems};
 
-const POSTMAN_ECHO_URL: &str = "https://postman-echo.com/post";
-const MAX_ECHO_ITEMS: usize = 10;
+const BASE: &str = "https://api.capacities.io";
+const KIND: &str = "capacities.write";
+struct Capacities;
 
-struct HelloRust;
-
-impl guest::exports::wormation::node::node::Guest for HelloRust {
+impl guest::exports::wormation::node::node::Guest for Capacities {
     fn descriptors() -> Vec<Descriptor> {
         vec![Descriptor {
-            kind: "example.hello-rust".into(),
-            display_name: "Hello World (Rust)".into(),
-            category: "Examples".into(),
-            description: "Formats a greeting using host-rendered fields, dynamic ports, and an optional Postman Echo call.".into(),
-            icon: "plugin:hello".into(),
-            inputs: vec!["main".into()],
-            outputs: vec!["main".into()],
-            dynamic_outputs: true,
-            config_schema: json!({
-                "fields": [
-                    {
-                        "name": "mode",
-                        "label": "Greeting mode",
-                        "type": "select",
-                        "default": "standard",
-                        "options": [
-                            {"value": "standard", "label": "Standard"},
-                            {"value": "custom", "label": "Custom"}
-                        ]
-                    },
-                    {
-                        "name": "greeting",
-                        "label": "Custom greeting",
-                        "type": "string",
-                        "default": "Hello",
-                        "placeholder": "Welcome",
-                        "showIf": {"mode": ["custom"]}
-                    },
-                    {
-                        "name": "note",
-                        "label": "Note",
-                        "type": "text",
-                        "default": "",
-                        "placeholder": "Optional note added to each item"
-                    },
-                    {
-                        "name": "repeat",
-                        "label": "Repeat count",
-                        "type": "number",
-                        "default": 1
-                    },
-                    {
-                        "name": "uppercase",
-                        "label": "Uppercase",
-                        "type": "boolean",
-                        "default": false
-                    },
-                    {
-                        "name": "extraFields",
-                        "label": "Extra fields",
-                        "type": "keyValue",
-                        "default": []
-                    },
-                    {
-                        "name": "splitUnnamed",
-                        "label": "Route unnamed items separately",
-                        "type": "boolean",
-                        "default": false
-                    },
-                    {
-                        "name": "callPostmanEcho",
-                        "label": "Send to Postman Echo",
-                        "type": "boolean",
-                        "default": false
-                    }
-                ]
-            })
-            .to_string(),
+            kind:KIND.into(),display_name:"Capacities".into(),category:"Integrations".into(),
+            description:"Append daily notes, create Markdown objects and save web links.".into(),
+            icon:"notebook-pen".into(),inputs:vec!["main".into()],outputs:vec!["main".into()],dynamic_outputs:false,
+            config_schema:json!({"fields":[
+                {"name":"operation","label":"Operation","type":"select","default":"appendDailyNote","options":[
+                    {"value":"appendDailyNote","label":"Append to Daily Note"},
+                    {"value":"createObject","label":"Create Object from Markdown"},
+                    {"value":"saveWebLink","label":"Save Web Link"}
+                ]},
+                {"name":"spaceId","label":"Space ID","type":"string","required":true,"runtimeExpression":false},
+                {"name":"structureId","label":"Structure ID","type":"string","required":true,"showIf":{"operation":["createObject"]}},
+                {"name":"date","label":"Date (YYYY-MM-DD)","type":"string","expression":true,"showIf":{"operation":["appendDailyNote"]}},
+                {"name":"url","label":"Web link URL","type":"string","expression":true,"default":"{{ $json.url }}","showIf":{"operation":["saveWebLink"]}},
+                {"name":"markdown","label":"Markdown","type":"text","expression":true},
+                {"name":"retryKey","label":"Idempotency key (optional)","type":"string","expression":true}
+            ]}).to_string(),
         }]
     }
-
-    fn output_ports(_kind: String, config: String) -> Vec<String> {
-        let split = serde_json::from_str::<Value>(&config)
-            .ok()
-            .and_then(|value| value.get("splitUnnamed").and_then(Value::as_bool))
-            .unwrap_or(false);
-        if split {
-            vec!["main".into(), "unnamed".into()]
-        } else {
-            vec!["main".into()]
-        }
+    fn output_ports(_: String, _: String) -> Vec<String> {
+        vec!["main".into()]
     }
-
-    fn execute(_kind: String, ctx: Context) -> Result<NodeResult, NodeError> {
-        let config_value = guest::parse_config(&ctx)?;
-        let config = config_value
-            .as_object()
-            .ok_or_else(|| NodeError::Config("config must be a JSON object".into()))?;
-
-        let mode = match config.get("mode") {
-            None | Some(Value::Null) => "standard",
-            Some(Value::String(value)) if value == "standard" || value == "custom" => value,
-            _ => return Err(NodeError::Config("mode must be 'standard' or 'custom'".into())),
-        };
-
-        let prefix = if mode == "custom" {
-            match config.get("greeting") {
-                Some(Value::String(value)) if !value.trim().is_empty() => value.trim(),
-                _ => {
-                    return Err(NodeError::Config(
-                        "greeting must be a non-empty string".into(),
-                    ));
-                }
-            }
-        } else {
-            "Hello"
-        };
-
-        let note = match config.get("note") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(value)) => {
-                let trimmed = value.trim();
-                if trimmed.is_empty() {
-                    None
-                } else {
-                    Some(trimmed.to_owned())
-                }
-            }
-            _ => return Err(NodeError::Config("note must be a string".into())),
-        };
-
-        let repeat = parse_repeat(config.get("repeat"))?;
-        let uppercase = parse_bool(config.get("uppercase"), "uppercase")?;
-        let extras = parse_extra_fields(config.get("extraFields"))?;
-        let split_unnamed = parse_bool(config.get("splitUnnamed"), "splitUnnamed")?;
-        let call_postman_echo = parse_bool(config.get("callPostmanEcho"), "callPostmanEcho")?;
-        let credential_configured = config
-            .get("credential")
-            .and_then(Value::as_str)
-            .is_some_and(|value| !value.trim().is_empty());
-
-        let items: Vec<Value> = match ctx.inputs.iter().find(|input| input.port == "main") {
-            Some(main) => serde_json::from_str(&main.items)
-                .map_err(|error| NodeError::Execution(error.to_string()))?,
-            None => Vec::new(),
-        };
-
-        if call_postman_echo && items.len() > MAX_ECHO_ITEMS {
-            return Err(NodeError::Config(format!(
-                "callPostmanEcho supports at most {MAX_ECHO_ITEMS} items per run"
-            )));
+    fn execute(kind: String, ctx: Context) -> Result<NodeResult, NodeError> {
+        if kind != KIND || ctx.resumed {
+            return Err(NodeError::Config(
+                "Expected a fresh Capacities write".into(),
+            ));
         }
-
-        host::log(
-            LogLevel::Info,
-            &format!(
-                "Processing {} item(s) in {mode} mode (postman_echo={call_postman_echo})",
-                items.len()
-            ),
-        );
-
-        let mut main_items = Vec::new();
-        let mut unnamed_items = Vec::new();
-
-        for mut item in items {
-            let object = item
-                .as_object_mut()
-                .ok_or_else(|| NodeError::Execution("expected an object item".into()))?;
-
-            let (has_name, name) = match object.get("name").and_then(Value::as_str) {
-                Some(raw) if !raw.trim().is_empty() => (true, raw.trim().to_owned()),
-                _ => (false, "world".to_owned()),
-            };
-
-            let single = format!("{prefix} {name}");
-            let mut message = std::iter::repeat_n(single.as_str(), repeat)
-                .collect::<Vec<_>>()
-                .join(", ");
-            if uppercase {
-                message = message.to_uppercase();
-            }
-
-            object.insert("message".into(), Value::String(message.clone()));
-            object.insert(
-                "credentialConfigured".into(),
-                Value::Bool(credential_configured),
+        let config: Value = serde_json::from_str(&ctx.config)
+            .map_err(|_| NodeError::Config("Invalid config".into()))?;
+        let mut items = Vec::new();
+        for port in ctx.inputs.into_iter().filter(|p| p.port == "main") {
+            items.extend(
+                serde_json::from_str::<Vec<Value>>(&port.items)
+                    .map_err(|_| NodeError::Config("Invalid items".into()))?,
             );
-            if let Some(ref note_text) = note {
-                object.insert("note".into(), Value::String(note_text.clone()));
-            }
-            if !extras.is_empty() {
-                object.insert("extras".into(), Value::Object(extras.clone()));
-            }
-
-            if call_postman_echo {
-                let echo = call_echo(&message, &name, note.as_deref(), &extras)?;
-                object.insert("echo".into(), echo);
-            }
-
-            if split_unnamed && !has_name {
-                unnamed_items.push(item);
-            } else {
-                main_items.push(item);
-            }
         }
-
-        let mut outputs = vec![PortItems {
+        let output = run(&config, &items, |req| host::http_fetch(&req))?;
+        Ok(NodeResult::Output(vec![PortItems {
             port: "main".into(),
-            items: serde_json::to_string(&main_items)
-                .map_err(|error| NodeError::Execution(error.to_string()))?,
-        }];
-        if split_unnamed {
-            outputs.push(PortItems {
-                port: "unnamed".into(),
-                items: serde_json::to_string(&unnamed_items)
-                    .map_err(|error| NodeError::Execution(error.to_string()))?,
-            });
+            items: json!(output).to_string(),
+        }]))
+    }
+}
+guest::export!(Capacities with_types_in guest);
+
+fn render(template: &str, item: &Value) -> Result<String, String> {
+    let mut rest = template;
+    let mut out = String::new();
+    while let Some((prefix, tail)) = rest.split_once("{{") {
+        out.push_str(prefix);
+        let (expr, next) = tail.split_once("}}").ok_or("Unclosed expression")?;
+        let path = expr
+            .trim()
+            .strip_prefix("$json.")
+            .ok_or("Use a $json field or map the value upstream")?;
+        let value = path
+            .split('.')
+            .try_fold(item, |v, k| v.get(k))
+            .ok_or("Missing input field")?;
+        match value {
+            Value::String(s) => out.push_str(s),
+            Value::Number(_) | Value::Bool(_) => out.push_str(&value.to_string()),
+            _ => return Err("Expected a scalar input field".into()),
         }
-        Ok(NodeResult::Output(outputs))
+        if out.len() > 200_000 {
+            return Err("Rendered field exceeds 200,000 bytes".into());
+        }
+        rest = next;
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+fn request(path: &str, body: Option<Value>, key: &str) -> HttpRequest {
+    let mut headers = vec![("X-Capacities-Api-Version".into(), "1.0.0".into())];
+    if body.is_some() {
+        headers.push(("Content-Type".into(), "application/json".into()))
+    }
+    if !key.is_empty() {
+        headers.push(("Idempotency-Key".into(), key.into()))
+    }
+    HttpRequest {
+        method: if body.is_some() { "POST" } else { "GET" }.into(),
+        url: format!("{BASE}/{path}"),
+        headers,
+        body: body.map(|b| b.to_string().into_bytes()),
     }
 }
 
-fn parse_bool(value: Option<&Value>, name: &str) -> Result<bool, NodeError> {
-    match value {
-        None | Some(Value::Null) => Ok(false),
-        Some(Value::Bool(flag)) => Ok(*flag),
-        _ => Err(NodeError::Config(format!("{name} must be a boolean"))),
+fn prepare(c: &Value, item: &Value, op: &str) -> Result<HttpRequest, String> {
+    let field = |name: &str, default: &str| render(c[name].as_str().unwrap_or(default), item);
+    let md = field(
+        "markdown",
+        if op == "saveWebLink" {
+            ""
+        } else {
+            "{{ $json.markdown }}"
+        },
+    )?;
+    if md.len() > 200_000 || (op != "saveWebLink" && md.trim().is_empty()) {
+        return Err("Enter Markdown up to 200,000 bytes".into());
     }
-}
-
-fn parse_repeat(value: Option<&Value>) -> Result<usize, NodeError> {
-    let invalid = || NodeError::Config("repeat must be an integer between 1 and 5".into());
-    match value {
-        None | Some(Value::Null) => Ok(1),
-        Some(Value::Number(number)) => {
-            if let Some(count) = number.as_u64() {
-                if (1..=5).contains(&count) {
-                    return Ok(count as usize);
-                }
-            } else if let Some(float) = number.as_f64() {
-                if float.is_finite() && float.fract() == 0.0 && (1.0..=5.0).contains(&float) {
-                    return Ok(float as usize);
-                }
+    let key = field("retryKey", "")?;
+    if key.len() > 255 || !key.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("Use at most 255 visible ASCII characters for the idempotency key".into());
+    }
+    let (path, body) = match op {
+        "appendDailyNote" => {
+            let mut body = json!({"markdown":md});
+            let date = field("date", "")?;
+            if !date.trim().is_empty() {
+                let date = date
+                    .trim()
+                    .parse::<NaiveDate>()
+                    .map_err(|_| "Expected YYYY-MM-DD")?;
+                body["date"] = json!(format!("{date}T00:00:00.000Z"));
             }
-            Err(invalid())
+            ("blocks/daily-note/append", body)
         }
-        _ => Err(invalid()),
-    }
+        "createObject" => {
+            let structure = c["structureId"].as_str().unwrap_or_default().trim();
+            if structure != "RootPage" && Uuid::parse_str(structure).is_err() {
+                return Err("Select a structure UUID or RootPage".into());
+            }
+            (
+                "object/markdown",
+                json!({"structureId":structure,"markdown":md}),
+            )
+        }
+        "saveWebLink" => {
+            let raw = field("url", "{{ $json.url }}")?;
+            let url = Url::parse(raw.trim()).map_err(|_| "Invalid web link")?;
+            if raw.len() > 8192
+                || !matches!(url.scheme(), "http" | "https")
+                || !url.has_host()
+                || !url.username().is_empty()
+                || url.password().is_some()
+            {
+                return Err("Use an HTTP(S) URL without credentials up to 8 KiB".into());
+            }
+            let mut body = json!({"url":url.as_str()});
+            if !md.is_empty() {
+                body["markdown"] = json!(md)
+            }
+            ("object/url", body)
+        }
+        _ => return Err("Select a Capacities operation".into()),
+    };
+    Ok(request(path, Some(body), &key))
 }
 
-fn parse_extra_fields(value: Option<&Value>) -> Result<Map<String, Value>, NodeError> {
-    let invalid = || {
-        NodeError::Config("extraFields must be an array of {name, value} string pairs".into())
-    };
-    let Some(value) = value else {
-        return Ok(Map::new());
-    };
-    if value.is_null() {
-        return Ok(Map::new());
+fn response_id(response: &HttpResponse) -> Option<Uuid> {
+    if response.body.len() > 512 * 1024 {
+        return None;
     }
-    let entries = value.as_array().ok_or_else(invalid)?;
-    let mut extras = Map::new();
-    for entry in entries {
-        let object = entry.as_object().ok_or_else(invalid)?;
-        let name = object.get("name").and_then(Value::as_str).ok_or_else(invalid)?;
-        let field_value = object
-            .get("value")
-            .and_then(Value::as_str)
-            .ok_or_else(invalid)?;
-        let key = name.trim();
-        if !key.is_empty() {
-            extras.insert(key.to_owned(), Value::String(field_value.to_owned()));
-        }
-    }
-    Ok(extras)
+    serde_json::from_slice::<Value>(&response.body).ok()?["id"]
+        .as_str()?
+        .parse()
+        .ok()
 }
 
-fn call_echo(
-    message: &str,
-    name: &str,
-    note: Option<&str>,
-    extras: &Map<String, Value>,
-) -> Result<Value, NodeError> {
-    let mut payload = Map::new();
-    payload.insert("message".into(), Value::String(message.to_owned()));
-    payload.insert("name".into(), Value::String(name.to_owned()));
-    if let Some(note_text) = note {
-        payload.insert("note".into(), Value::String(note_text.to_owned()));
+fn run(
+    c: &Value,
+    items: &[Value],
+    mut send: impl FnMut(HttpRequest) -> Result<HttpResponse, String>,
+) -> Result<Vec<Value>, NodeError> {
+    if c["baseUrl"].as_str().unwrap_or(BASE).trim_end_matches('/') != BASE {
+        return Err(NodeError::Config("Use https://api.capacities.io".into()));
     }
-    if !extras.is_empty() {
-        payload.insert("extras".into(), Value::Object(extras.clone()));
+    let space = c["spaceId"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .parse::<Uuid>()
+        .map_err(|_| NodeError::Config("Enter the Capacities space UUID".into()))?;
+    if items.len() > 15 {
+        return Err(NodeError::Config(
+            "Split into batches of at most 15 items".into(),
+        ));
     }
-    let body = serde_json::to_vec(&Value::Object(payload))
-        .map_err(|error| NodeError::Execution(error.to_string()))?;
-
-    let response = host::http_fetch(&HttpRequest {
-        method: "POST".into(),
-        url: POSTMAN_ECHO_URL.into(),
-        headers: vec![
-            ("content-type".into(), "application/json".into()),
-            ("accept".into(), "application/json".into()),
-        ],
-        body: Some(body),
-    })
-    .map_err(NodeError::Execution)?;
-
-    if !(200..300).contains(&response.status) {
+    if items.is_empty() {
+        return Ok(vec![]);
+    }
+    let op = c["operation"].as_str().unwrap_or("appendDailyNote");
+    let writes = items
+        .iter()
+        .map(|item| prepare(c, item, op))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(NodeError::Config)?;
+    let lookup = send(request("space", None, "")).map_err(|_| {
+        NodeError::Execution(
+            "Space lookup failed; check the credential and destination grant".into(),
+        )
+    })?;
+    if !(200..300).contains(&lookup.status) || response_id(&lookup) != Some(space) {
         return Err(NodeError::Execution(format!(
-            "Postman Echo returned HTTP {}",
-            response.status
+            "Cannot verify selected Capacities space (HTTP {})",
+            lookup.status
         )));
     }
-
-    let parsed: Value = serde_json::from_slice(&response.body)
-        .map_err(|_| NodeError::Execution("Postman Echo returned invalid JSON".into()))?;
-    let body_obj = parsed
-        .as_object()
-        .ok_or_else(|| NodeError::Execution("Postman Echo returned invalid JSON".into()))?;
-
-    let url = body_obj
-        .get("url")
-        .and_then(Value::as_str)
-        .unwrap_or(POSTMAN_ECHO_URL);
-    let data = body_obj
-        .get("json")
-        .filter(|value| !value.is_null())
-        .or_else(|| body_obj.get("data"))
-        .cloned()
-        .unwrap_or(Value::Null);
-    let headers = body_obj
-        .get("headers")
-        .filter(|value| value.is_object())
-        .cloned()
-        .unwrap_or_else(|| Value::Object(Map::new()));
-
-    Ok(json!({
-        "status": response.status,
-        "url": url,
-        "data": data,
-        "headers": headers,
-    }))
+    let mut output = Vec::new();
+    for (index, write) in writes.into_iter().enumerate() {
+        let uncertain = || {
+            NodeError::Execution(format!(
+                "Item {}: check the space before repeating the write",
+                index + 1
+            ))
+        };
+        let reply = send(write).map_err(|_| uncertain())?;
+        if !(200..300).contains(&reply.status) {
+            return Err(NodeError::Execution(format!(
+                "Item {}: Capacities returned HTTP {}; check the space before retrying",
+                index + 1,
+                reply.status
+            )));
+        }
+        output.push(if op == "appendDailyNote" {
+            json!({"spaceId":space,"status":"accepted"})
+        } else {
+            json!({"spaceId":space,"id":response_id(&reply).ok_or_else(uncertain)?})
+        });
+    }
+    Ok(output)
 }
 
-guest::export!(HelloRust with_types_in guest);
+#[cfg(test)]
+mod tests;
