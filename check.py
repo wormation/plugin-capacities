@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory() as folder:
     command = cli + ["test", bundle, "--items", items, "--config", config]
     items.write_text("[]")
     result = subprocess.check_output(command, text=True)
-    if json.loads(result) != {"main": []}:
+    if json.loads(result[result.index("{\n"):]) != {"main": []}:
         raise SystemExit(result)
     items.write_text(json.dumps([{"markdown": "test"}] * 16))
     failure = subprocess.run(command, capture_output=True, text=True)
