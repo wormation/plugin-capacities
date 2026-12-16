@@ -3,6 +3,11 @@ version = "0.1.0"
 kinds = ["capacities.write"]
 hosts = ["api.capacities.io"]
 icon = "notebook-pen"
+protocol = "0.3.0"
+
+[execution."capacities.write"]
+automatic_retry = false
+requires = ["expressions", "batch", "http"]
 
 [[credential_types]]
 id = "account"

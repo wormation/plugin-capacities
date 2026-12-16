@@ -661,11 +661,8 @@ dependencies = [
 
 [[package]]
 name = "wormation-plugin-sdk"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b773d0798253f7c795252b3101d6a9e908c7e6717ad4bd0f6889afc60a35d903"
+version = "0.2.0"
 dependencies = [
- "serde_json",
  "wit-bindgen",
 ]
 

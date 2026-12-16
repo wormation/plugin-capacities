@@ -1,9 +1,12 @@
 use chrono::NaiveDate;
-use guest::wormation::node::host::{self, HttpRequest, HttpResponse};
+use guest::host::{self, HttpRequest, HttpResponse};
 use serde_json::{Value, json};
 use url::Url;
 use uuid::Uuid;
-use wormation_plugin_sdk::guest::{self, Context, Descriptor, NodeError, NodeResult, PortItems};
+use wormation_plugin_sdk::guest_v3::{
+    self as guest, Capability, Context, Descriptor, ItemError, NodeError, NodeResult, Outcome,
+    OutputItem, Source,
+};
 
 const BASE: &str = "https://api.capacities.io";
 const KIND: &str = "capacities.write";
@@ -12,6 +15,8 @@ struct Capacities;
 impl guest::exports::wormation::node::node::Guest for Capacities {
     fn descriptors() -> Vec<Descriptor> {
         vec![Descriptor {
+            automatic_retry:false,
+            requires:vec![Capability::Expressions, Capability::Batch, Capability::Http],
             kind:KIND.into(),display_name:"Capacities".into(),category:"Integrations".into(),
             description:"Append daily notes, create Markdown objects and save web links.".into(),
             icon:"notebook-pen".into(),inputs:vec!["main".into()],outputs:vec!["main".into()],dynamic_outputs:false,
@@ -48,41 +53,31 @@ impl guest::exports::wormation::node::node::Guest for Capacities {
                     .map_err(|_| NodeError::Config("Invalid items".into()))?,
             );
         }
-        let output = run(&config, &items, |req| host::http_fetch(&req))?;
-        Ok(NodeResult::Output(vec![PortItems {
-            port: "main".into(),
-            items: json!(output).to_string(),
-        }]))
+        let batch = ctx
+            .batch
+            .ok_or_else(|| NodeError::Config("Expected batch context".into()))?;
+        run(
+            &config,
+            &items,
+            batch.offset,
+            ctx.collect_item_errors,
+            |name, origin| {
+                let value = host::render(name, origin)?;
+                serde_json::from_str(&value).map_err(|_| "Invalid rendered field".into())
+            },
+            |req| host::http_fetch(&req),
+        )
+        .map(NodeResult::Output)
     }
 }
-guest::export!(Capacities with_types_in guest);
+guest::export_v3!(Capacities with_types_in guest);
 
-fn render(template: &str, item: &Value) -> Result<String, String> {
-    let mut rest = template;
-    let mut out = String::new();
-    while let Some((prefix, tail)) = rest.split_once("{{") {
-        out.push_str(prefix);
-        let (expr, next) = tail.split_once("}}").ok_or("Unclosed expression")?;
-        let path = expr
-            .trim()
-            .strip_prefix("$json.")
-            .ok_or("Use a $json field or map the value upstream")?;
-        let value = path
-            .split('.')
-            .try_fold(item, |v, k| v.get(k))
-            .ok_or("Missing input field")?;
-        match value {
-            Value::String(s) => out.push_str(s),
-            Value::Number(_) | Value::Bool(_) => out.push_str(&value.to_string()),
-            _ => return Err("Expected a scalar input field".into()),
-        }
-        if out.len() > 200_000 {
-            return Err("Rendered field exceeds 200,000 bytes".into());
-        }
-        rest = next;
+fn text(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
     }
-    out.push_str(rest);
-    Ok(out)
 }
 
 fn request(path: &str, body: Option<Value>, key: &str) -> HttpRequest {
@@ -94,6 +89,12 @@ fn request(path: &str, body: Option<Value>, key: &str) -> HttpRequest {
         headers.push(("Idempotency-Key".into(), key.into()))
     }
     HttpRequest {
+        timeout_ms: 30_000,
+        max_response_bytes: if path == "blocks/daily-note/append" {
+            0
+        } else {
+            512 * 1024
+        },
         method: if body.is_some() { "POST" } else { "GET" }.into(),
         url: format!("{BASE}/{path}"),
         headers,
@@ -101,27 +102,38 @@ fn request(path: &str, body: Option<Value>, key: &str) -> HttpRequest {
     }
 }
 
-fn prepare(c: &Value, item: &Value, op: &str) -> Result<HttpRequest, String> {
-    let field = |name: &str, default: &str| render(c[name].as_str().unwrap_or(default), item);
+fn prepare(
+    c: &Value,
+    item: &Value,
+    op: &str,
+    render: impl Fn(&str) -> Result<Value, String>,
+) -> Result<HttpRequest, String> {
+    let field = |name: &str, default: &Value| {
+        if c[name].is_string() {
+            render(name).map(|v| text(&v))
+        } else {
+            Ok(text(default))
+        }
+    };
     let md = field(
         "markdown",
         if op == "saveWebLink" {
-            ""
+            &Value::Null
         } else {
-            "{{ $json.markdown }}"
+            &item["markdown"]
         },
     )?;
     if md.len() > 200_000 || (op != "saveWebLink" && md.trim().is_empty()) {
         return Err("Enter Markdown up to 200,000 bytes".into());
     }
-    let key = field("retryKey", "")?;
+    let key = field("retryKey", &Value::Null)?;
     if key.len() > 255 || !key.bytes().all(|b| b.is_ascii_graphic()) {
         return Err("Use at most 255 visible ASCII characters for the idempotency key".into());
     }
     let (path, body) = match op {
         "appendDailyNote" => {
             let mut body = json!({"markdown":md});
-            let date = field("date", "")?;
+            let date = field("date", &Value::Null)?;
             if !date.trim().is_empty() {
                 let date = date
                     .trim()
@@ -142,7 +154,7 @@ fn prepare(c: &Value, item: &Value, op: &str) -> Result<HttpRequest, String> {
             )
         }
         "saveWebLink" => {
-            let raw = field("url", "{{ $json.url }}")?;
+            let raw = field("url", &item["url"])?;
             let url = Url::parse(raw.trim()).map_err(|_| "Invalid web link")?;
             if raw.len() > 8192
                 || !matches!(url.scheme(), "http" | "https")
@@ -176,8 +188,11 @@ fn response_id(response: &HttpResponse) -> Option<Uuid> {
 fn run(
     c: &Value,
     items: &[Value],
+    offset: u32,
+    collect: bool,
+    render: impl Fn(&str, &Source) -> Result<Value, String>,
     mut send: impl FnMut(HttpRequest) -> Result<HttpResponse, String>,
-) -> Result<Vec<Value>, NodeError> {
+) -> Result<Vec<Outcome>, NodeError> {
     if c["baseUrl"].as_str().unwrap_or(BASE).trim_end_matches('/') != BASE {
         return Err(NodeError::Config("Use https://api.capacities.io".into()));
     }
@@ -187,52 +202,63 @@ fn run(
         .trim()
         .parse::<Uuid>()
         .map_err(|_| NodeError::Config("Enter the Capacities space UUID".into()))?;
-    if items.len() > 15 {
+    let op = c["operation"].as_str().unwrap_or("appendDailyNote");
+    if !matches!(op, "appendDailyNote" | "createObject" | "saveWebLink") {
+        return Err(NodeError::Config("Select a Capacities operation".into()));
+    }
+    let structure = c["structureId"].as_str().unwrap_or_default().trim();
+    if op == "createObject" && structure != "RootPage" && Uuid::parse_str(structure).is_err() {
         return Err(NodeError::Config(
-            "Split into batches of at most 15 items".into(),
+            "Select a structure UUID or RootPage".into(),
         ));
     }
-    if items.is_empty() {
-        return Ok(vec![]);
-    }
-    let op = c["operation"].as_str().unwrap_or("appendDailyNote");
-    let writes = items
-        .iter()
-        .map(|item| prepare(c, item, op))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(NodeError::Config)?;
-    let lookup = send(request("space", None, "")).map_err(|_| {
-        NodeError::Execution(
-            "Space lookup failed; check the credential and destination grant".into(),
-        )
-    })?;
-    if !(200..300).contains(&lookup.status) || response_id(&lookup) != Some(space) {
-        return Err(NodeError::Execution(format!(
-            "Cannot verify selected Capacities space (HTTP {})",
-            lookup.status
-        )));
-    }
-    let mut output = Vec::new();
-    for (index, write) in writes.into_iter().enumerate() {
-        let uncertain = || {
-            NodeError::Execution(format!(
-                "Item {}: check the space before repeating the write",
-                index + 1
-            ))
-        };
-        let reply = send(write).map_err(|_| uncertain())?;
-        if !(200..300).contains(&reply.status) {
+    if offset == 0 {
+        let lookup = send(request("space", None, "")).map_err(|_| {
+            NodeError::Execution(
+                "Space lookup failed; check the credential and destination grant".into(),
+            )
+        })?;
+        if !(200..300).contains(&lookup.status) || response_id(&lookup) != Some(space) {
             return Err(NodeError::Execution(format!(
-                "Item {}: Capacities returned HTTP {}; check the space before retrying",
-                index + 1,
-                reply.status
+                "Cannot verify selected Capacities space (HTTP {})",
+                lookup.status
             )));
         }
-        output.push(if op == "appendDailyNote" {
-            json!({"spaceId":space,"status":"accepted"})
-        } else {
-            json!({"spaceId":space,"id":response_id(&reply).ok_or_else(uncertain)?})
+    }
+    let mut output = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let origin = Source {
+            port: "main".into(),
+            index: offset + index as u32,
+        };
+        let result = prepare(c, item, op, |name| render(name, &origin)).and_then(|write| {
+            let uncertain = || String::from("Check the space before repeating the write");
+            let reply = send(write).map_err(|_| uncertain())?;
+            if !(200..300).contains(&reply.status) {
+                return Err(format!(
+                    "Capacities returned HTTP {}; check the space before retrying",
+                    reply.status
+                ));
+            }
+            Ok(if op == "appendDailyNote" {
+                json!({"spaceId":space,"status":"accepted"})
+            } else {
+                json!({"spaceId":space,"id":response_id(&reply).ok_or_else(uncertain)?})
+            })
         });
+        match result {
+            Ok(value) => output.push(Outcome::Item(OutputItem {
+                port: "main".into(),
+                item: value.to_string(),
+                origin: Some(origin),
+            })),
+            Err(message) => {
+                output.push(Outcome::Failure(ItemError { origin, message }));
+                if !collect {
+                    break;
+                }
+            }
+        }
     }
     Ok(output)
 }

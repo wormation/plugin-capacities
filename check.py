@@ -15,11 +15,11 @@ with tempfile.TemporaryDirectory() as folder:
     config.write_text(json.dumps({"spaceId": "ac7abb59-b1fd-4102-b549-78e5443610ac"}))
     command = cli + ["test", bundle, "--items", items, "--config", config]
     items.write_text("[]")
-    result = subprocess.check_output(command, text=True)
-    if json.loads(result[result.index("{\n"):]) != {"main": []}:
+    result = subprocess.run(command, capture_output=True, text=True)
+    if not result.returncode or "Space lookup failed" not in result.stderr:
         raise SystemExit(result)
-    items.write_text(json.dumps([{"markdown": "test"}] * 16))
+    items.write_text(json.dumps([{"markdown": "test"}] * 1025))
     failure = subprocess.run(command, capture_output=True, text=True)
-    if not failure.returncode or "at most 15 items" not in failure.stderr:
+    if not failure.returncode or "at most 1024" not in failure.stderr:
         raise SystemExit(f"Unexpected batch validation: {failure}")
     print("PASS: empty batch and oversized batch")
