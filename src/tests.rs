@@ -185,6 +185,39 @@ fn window_counts_and_global_failures() {
     }
 }
 #[test]
+fn rejected_writes_explain_the_remedy_without_echoing_provider_data() {
+    for (status, hint) in [
+        (403, "read/write scopes"),
+        (422, "supports Markdown"),
+        (429, "rate limit"),
+    ] {
+        let rows = run(
+            &json!({"spaceId":SPACE,"operation":"createObject","structureId":"RootPage"}),
+            &[json!({"markdown":"one"})],
+            0,
+            false,
+            |_, _| panic!(),
+            |req| {
+                Ok(if req.method == "GET" {
+                    reply(json!({"id":SPACE}))
+                } else {
+                    HttpResponse {
+                        status,
+                        ..reply(json!({"detail":"sentinel"}))
+                    }
+                })
+            },
+        )
+        .unwrap();
+        let [Outcome::Failure(err)] = &rows[..] else {
+            panic!()
+        };
+        assert!(err.message.contains(hint) && err.message.contains(&status.to_string()));
+        assert!(!err.message.contains("sentinel"));
+    }
+}
+
+#[test]
 fn wrong_space_and_timeout_do_not_repeat() {
     for correct in [false, true] {
         let mut posts = 0;

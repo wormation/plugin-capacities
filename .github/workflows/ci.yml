@@ -13,4 +13,10 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo test --locked
-      - uses: wormation/plugin-release-action@c9bbf7ccee915704e2f0767dfba102d304c473ff # v1.4.0
+      - id: build
+        uses: wormation/plugin-release-action@f5f650c7a234800c7486df34ac1c2747f0d1faff # v1.5.0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: capacities-candidate
+          path: ${{ steps.build.outputs.bundle-path }}
+          if-no-files-found: error

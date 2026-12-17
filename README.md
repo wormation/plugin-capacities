@@ -1,7 +1,7 @@
 # Capacities for Wormation
 
 `capacities.write` appends daily notes, creates Markdown objects or saves web
-links. This development build requires a host with protocol 0.3.0 enabled
+links. Requires Wormation server and workers v0.28.0 or later with protocol 0.3.0 enabled
 and builds with SDK 0.2.0 from crates.io.
 
 Install the bundle in a test tenant. Approve `api.capacities.io` and the
@@ -33,3 +33,13 @@ WORMATION_SERVER="$PWD/../../wormation/target/debug/wormation-server" python3 ch
 
 Tests simulate HTTP locally. The CLI smoke check packs the release component
 and exercises validation without an account or a write.
+
+For native parity, build the debug server and run
+`python3 crates/plugin-host/fixtures/mock_worker.py` in the Wormation checkout.
+From this directory run `python3 parity.py --bundle PATH --export-smoke smoke.json`
+with the downloaded bundle. This uses a disposable PostgreSQL container,
+fixture credentials and a separate worker that routes requests to loopback.
+The exported draft pins that component and credential type. Import it only
+after enabling the matching package. Select a test account, replace the
+fixture space UUID and pass an item with `markdown` and a unique `key`.
+Running the imported draft against a real account appends a daily note.

@@ -26,10 +26,11 @@ impl guest::exports::wormation::node::node::Guest for Capacities {
                     {"value":"createObject","label":"Create Object from Markdown"},
                     {"value":"saveWebLink","label":"Save Web Link"}
                 ]},
+                {"name":"baseUrl","label":"API base URL","type":"string","default":BASE,"runtimeExpression":false,"description":"Only https://api.capacities.io is supported."},
                 {"name":"spaceId","label":"Space ID","type":"string","required":true,"runtimeExpression":false},
-                {"name":"structureId","label":"Structure ID","type":"string","required":true,"showIf":{"operation":["createObject"]}},
+                {"name":"structureId","label":"Structure ID","type":"string","required":true,"runtimeExpression":false,"showIf":{"operation":["createObject"]}},
                 {"name":"date","label":"Date (YYYY-MM-DD)","type":"string","expression":true,"showIf":{"operation":["appendDailyNote"]}},
-                {"name":"url","label":"Web link URL","type":"string","expression":true,"default":"{{ $json.url }}","showIf":{"operation":["saveWebLink"]}},
+                {"name":"url","label":"Web link URL","type":"string","required":true,"expression":true,"default":"{{ $json.url }}","showIf":{"operation":["saveWebLink"]}},
                 {"name":"markdown","label":"Markdown","type":"text","expression":true},
                 {"name":"retryKey","label":"Idempotency key (optional)","type":"string","expression":true}
             ]}).to_string(),
@@ -123,12 +124,11 @@ fn prepare(
             &item["markdown"]
         },
     )?;
-    if md.len() > 200_000 || (op != "saveWebLink" && md.trim().is_empty()) {
-        return Err("Enter Markdown up to 200,000 bytes".into());
+    if md.len() > 200_000 {
+        return Err("Capacities Markdown must be at most 200,000 bytes".into());
     }
-    let key = field("retryKey", &Value::Null)?;
-    if key.len() > 255 || !key.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err("Use at most 255 visible ASCII characters for the idempotency key".into());
+    if op != "saveWebLink" && md.trim().is_empty() {
+        return Err("enter the Markdown to write to Capacities".into());
     }
     let (path, body) = match op {
         "appendDailyNote" => {
@@ -138,7 +138,7 @@ fn prepare(
                 let date = date
                     .trim()
                     .parse::<NaiveDate>()
-                    .map_err(|_| "Expected YYYY-MM-DD")?;
+                    .map_err(|_| "enter a daily note date in YYYY-MM-DD form")?;
                 body["date"] = json!(format!("{date}T00:00:00.000Z"));
             }
             ("blocks/daily-note/append", body)
@@ -155,14 +155,14 @@ fn prepare(
         }
         "saveWebLink" => {
             let raw = field("url", &item["url"])?;
-            let url = Url::parse(raw.trim()).map_err(|_| "Invalid web link")?;
+            let url = Url::parse(raw.trim()).map_err(|_| "enter an HTTP(S) web link")?;
             if raw.len() > 8192
                 || !matches!(url.scheme(), "http" | "https")
                 || !url.has_host()
                 || !url.username().is_empty()
                 || url.password().is_some()
             {
-                return Err("Use an HTTP(S) URL without credentials up to 8 KiB".into());
+                return Err("enter an HTTP(S) web link without credentials (at most 8 KiB)".into());
             }
             let mut body = json!({"url":url.as_str()});
             if !md.is_empty() {
@@ -172,6 +172,10 @@ fn prepare(
         }
         _ => return Err("Select a Capacities operation".into()),
     };
+    let key = field("retryKey", &Value::Null)?;
+    if key.len() > 255 || !key.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("use at most 255 visible ASCII characters for the idempotency key".into());
+    }
     Ok(request(path, Some(body), &key))
 }
 
@@ -183,6 +187,19 @@ fn response_id(response: &HttpResponse) -> Option<Uuid> {
         .as_str()?
         .parse()
         .ok()
+}
+
+fn check_status(status: u16, operation: &str) -> Result<(), String> {
+    match status {
+        200..=299 => Ok(()),
+        401 | 403 => Err(format!(
+            "Capacities denied {operation} (HTTP {status}); check the token's space and read/write scopes"
+        )),
+        429 => Err(format!(
+            "Capacities rate limit reached during {operation} (HTTP 429); wait before retrying"
+        )),
+        _ => Err(format!("Capacities {operation} returned HTTP {status}")),
+    }
 }
 
 fn run(
@@ -218,11 +235,11 @@ fn run(
                 "Space lookup failed; check the credential and destination grant".into(),
             )
         })?;
-        if !(200..300).contains(&lookup.status) || response_id(&lookup) != Some(space) {
-            return Err(NodeError::Execution(format!(
-                "Cannot verify selected Capacities space (HTTP {})",
-                lookup.status
-            )));
+        check_status(lookup.status, "space lookup").map_err(NodeError::Execution)?;
+        if response_id(&lookup) != Some(space) {
+            return Err(NodeError::Execution(
+                "The Capacities token does not have access to the selected space".into(),
+            ));
         }
     }
     let mut output = Vec::new();
@@ -234,12 +251,13 @@ fn run(
         let result = prepare(c, item, op, |name| render(name, &origin)).and_then(|write| {
             let uncertain = || String::from("Check the space before repeating the write");
             let reply = send(write).map_err(|_| uncertain())?;
-            if !(200..300).contains(&reply.status) {
+            if op == "createObject" && matches!(reply.status, 400 | 404 | 422) {
                 return Err(format!(
-                    "Capacities returned HTTP {}; check the space before retrying",
+                    "Capacities rejected object creation (HTTP {}); check that the Capacities structure supports Markdown and belongs to the selected space",
                     reply.status
                 ));
             }
+            check_status(reply.status, if op == "appendDailyNote" { "daily note append" } else { "creation" })?;
             Ok(if op == "appendDailyNote" {
                 json!({"spaceId":space,"status":"accepted"})
             } else {
