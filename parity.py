@@ -72,9 +72,10 @@ def compare(api, bundle, output, migration, marketplace):
         request, = plugin["credentialRequests"]
         recipe = request["id"]
         assert request["origin"] == ORIGIN and plugin["requestedHosts"] == ["api.capacities.io"]
-        call("PluginService/SetPluginActivation", package="capacities", version=plugin["version"],
-             enabled=True, hosts=["api.capacities.io"], approvedTypes=[recipe],
-             installation=plugin["installation"], acknowledgeUnsigned=True)
+        activation = dict(package="capacities", version=plugin["version"],
+                          enabled=True, hosts=["api.capacities.io"], approvedTypes=[recipe],
+                          installation=plugin["installation"], acknowledgeUnsigned=True)
+        call("PluginService/SetPluginActivation", **activation)
         draft = smoke(kind, recipe)
         flow_id, = call("VersionService/ImportBundle", bundleJson=json.dumps(draft))["flowIds"]
         imported = call("FlowService/GetFlow", id=flow_id)["flow"]
@@ -100,7 +101,7 @@ def compare(api, bundle, output, migration, marketplace):
             saved = call("FlowService/SaveFlow", flow=blocked, expectedDraftVersion=blocked["draftVersion"])["flow"]
             selection = dict(flowId=saved["id"], draftVersion=saved["draftVersion"], nodeId="step", credentialId=accounts[1][1])
             assert call("FlowService/ReviewPluginReplacement", **selection)["blockers"]
-            api.migration(call, accounts, dict(spaceId=SPACE, markdown="{{ $json.markdown }}"))
+            api.migration(call, accounts, dict(spaceId=SPACE, markdown="{{ $json.markdown }}"), activation)
             assert not calls
         item = {"markdown": "# Über Café\n\n- 東京", "url": "https://example.test/guide?q=notes#examples",
                 "key": "k" * 255}
