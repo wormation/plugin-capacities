@@ -2,7 +2,7 @@
 
 `capacities.write` appends daily notes, creates Markdown objects or saves web
 links. This development build requires a host with protocol 0.3.0 enabled
-and the candidate SDK 0.2.0 checkout at `../../plugin-sdk`.
+and builds with SDK 0.2.0 from crates.io.
 
 Install the bundle in a test tenant. Approve `api.capacities.io` and the
 Capacities credential type. Save a bearer token with space read and write
