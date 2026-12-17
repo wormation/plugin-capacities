@@ -32,7 +32,7 @@ def smoke(kind, recipe):
     }]}
 
 
-def compare(api, bundle, output):
+def compare(api, bundle, output, migration, marketplace):
     calls = []
     mode = "ok"
 
@@ -56,8 +56,17 @@ def compare(api, bundle, output):
         assert path in ("/object/markdown", "/object/url")
         return 200, {"id": OBJECT, "properties": {"echo": TOKEN}}
 
+    if migration:
+        with api.tenant(respond) as other:
+            account = other("CredentialService/CreateCredential", name="Native only", type="httpBearer",
+                            fields={"origin": ORIGIN, "token": TOKEN})["credential"]
+            rows = api.native_resume(other, "integration.capacities",
+                                     dict(spaceId=SPACE, credential=account["id"]),
+                                     [{"markdown": "Resume the original item"}])
+            assert rows == [{"spaceId": SPACE, "status": "accepted"}] and len(calls) == 2
+            calls.clear()
     with api.tenant(respond) as call:
-        plugin = api.install(call, bundle)
+        plugin = api.install(call, bundle, "wormation/plugin-capacities" if marketplace else None)
         assert plugin["package"] == "capacities" and plugin["version"] == "0.1.0"
         kind, = plugin["kinds"]
         request, = plugin["credentialRequests"]
@@ -81,6 +90,18 @@ def compare(api, bundle, output):
                          type=credential, fields=fields)["credential"]
             assert TOKEN not in json.dumps(saved)
             accounts.append((node, saved["id"]))
+        if migration:
+            assert json.loads(Path("smoke.json").read_text()) == draft
+            blocked = call("FlowService/CreateFlow", name="Unapproved endpoint")["flow"]
+            start, = blocked["nodes"]
+            blocked.update(nodes=[start, dict(id="step", type=accounts[0][0],
+                configJson=json.dumps(dict(baseUrl="http://example.test", spaceId=SPACE, credential=accounts[0][1])))],
+                edges=[{"from": start["id"], "to": "step"}])
+            saved = call("FlowService/SaveFlow", flow=blocked, expectedDraftVersion=blocked["draftVersion"])["flow"]
+            selection = dict(flowId=saved["id"], draftVersion=saved["draftVersion"], nodeId="step", credentialId=accounts[1][1])
+            assert call("FlowService/ReviewPluginReplacement", **selection)["blockers"]
+            api.migration(call, accounts, dict(spaceId=SPACE, markdown="{{ $json.markdown }}"))
+            assert not calls
         item = {"markdown": "# Über Café\n\n- 東京", "url": "https://example.test/guide?q=notes#examples",
                 "key": "k" * 255}
         for mode, extra, items, writes in [
@@ -122,6 +143,8 @@ if __name__ == "__main__":
     parser.add_argument("--wormation", type=Path, default=Path("../../wormation"))
     parser.add_argument("--bundle", type=Path)
     parser.add_argument("--export-smoke", type=Path)
+    parser.add_argument("--migration", action="store_true")
+    parser.add_argument("--marketplace", action="store_true")
     args = parser.parse_args()
     sys.path.insert(0, str(args.wormation.resolve() / "crates/plugin-host/fixtures"))
     import integration
@@ -130,4 +153,4 @@ if __name__ == "__main__":
         if not args.bundle:
             subprocess.run([integration.SERVER, "plugin", "pack", "--manifest", "manifest.toml",
                             "--component", "plugin.wasm", "--output", bundle], check=True)
-        compare(integration, bundle, args.export_smoke)
+        compare(integration, bundle, args.export_smoke, args.migration, args.marketplace)

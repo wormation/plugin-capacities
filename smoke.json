@@ -1,0 +1,56 @@
+{
+  "format": 1,
+  "variables": {},
+  "flows": [
+    {
+      "key": "036c650d-2f95-488f-abbf-05272d05e852",
+      "name": "Capacities \u00b7 daily note",
+      "credentials": [
+        {
+          "type": "plugin:65cfebca365a0cd356c13576e19d0e3fa030f9921437e8520d023c66d1ef7c1d",
+          "name": "Capacities smoke account"
+        }
+      ],
+      "settings": {
+        "tags": [
+          "node-smoke-test"
+        ]
+      },
+      "definition": {
+        "edges": [
+          {
+            "from": "start",
+            "to": "append"
+          }
+        ],
+        "nodes": [
+          {
+            "id": "start",
+            "type": "trigger.start",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "config": {}
+          },
+          {
+            "id": "append",
+            "type": "tenantpkg.capacities.capacities.write@0.1.0:30fe77fde82c0cb92cb6aff7f0fb41b936a7d1bcd8b94cc74656b58d43dcf659",
+            "position": {
+              "x": 270,
+              "y": 0
+            },
+            "config": {
+              "operation": "appendDailyNote",
+              "baseUrl": "https://api.capacities.io",
+              "credential": "rustmation:credential:0",
+              "spaceId": "ac7abb59-b1fd-4102-b549-78e5443610ac",
+              "markdown": "{{ $json.markdown }}",
+              "retryKey": "{{ $json.key }}"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

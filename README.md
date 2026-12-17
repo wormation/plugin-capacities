@@ -39,6 +39,10 @@ For native parity, build the debug server and run
 From this directory run `python3 parity.py --bundle PATH --export-smoke smoke.json`
 with the downloaded bundle. This uses a disposable PostgreSQL container,
 fixture credentials and a separate worker that routes requests to loopback.
+Use `--migration` with the matching core replacement catalog to check the
+committed `smoke.json`, editor and MCP migration, export, reimport and
+rollback. Add `--marketplace` to fetch the published version from GitHub
+and check its provenance and SHA-256 against the supplied bundle.
 The exported draft pins that component and credential type. Import it only
 after enabling the matching package. Select a test account, replace the
 fixture space UUID and pass an item with `markdown` and a unique `key`.
