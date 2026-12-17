@@ -102,6 +102,7 @@ def compare(api, bundle, output, migration, marketplace):
             selection = dict(flowId=saved["id"], draftVersion=saved["draftVersion"], nodeId="step", credentialId=accounts[1][1])
             assert call("FlowService/ReviewPluginReplacement", **selection)["blockers"]
             api.migration(call, accounts, dict(spaceId=SPACE, markdown="{{ $json.markdown }}"), activation)
+            api.check_second_version(call, bundle, activation, flow_id)
             assert not calls
         item = {"markdown": "# Über Café\n\n- 東京", "url": "https://example.test/guide?q=notes#examples",
                 "key": "k" * 255}
