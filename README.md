@@ -4,23 +4,44 @@
 **Capacities Write** creates and edits objects, blocks, web links and daily notes.
 Both nodes appear under **Integrations**.
 
+## Install a local build
+
+Use Wormation server and workers **0.29.0+** with protocol 0.3.0 active.
+If **Linked directories** reports `protocol 0.3.0 requires an installed package`,
+the host requires a versioned tenant installation for this protocol.
+
+1. In **Admin settings → Plugins**, click **Upload package**. Select
+   `capacities-1.0.0.wormation-plugin`. To build it locally, use the commands below.
+2. In the **Enable** dialog, approve `api.capacities.io` and the **Capacities**
+   credential type. To keep using a compatible account, select it under
+   **Reuse existing credentials**. Click **Enable**. You can reopen this dialog
+   under **Installed → Manage capabilities**.
+3. Reload the editor. Existing nodes stay on their original version. Switch
+   the node in a draft to the new version and test before publishing.
+
 ## Connect and browse
 
-1. Install the `.wormation-plugin` bundle in a test tenant. Use Wormation
-   server and workers **0.29.0+** with protocol 0.3.0 active for JSON templates.
-   Approve `api.capacities.io` and the Capacities credential type, then enable
-   the package.
-2. Save your API token under **Credentials → Capacities**. Choose this account
-   on each node. The worker supplies the bearer token. Use read-only access
+1. If you need a new account, save your API token under **Credentials → Capacities**.
+   Choose the account on each node. The worker supplies the bearer token. Use read-only access
    for discovery and a space-scoped write account only where needed.
-3. Import [browse.json](browse.json) and select the account, or add **Capacities
-   Read → Browse by Name or ID** after Start. Test with one input item (`{}`).
-   No data is changed. The sample starts with **Object types (structures)**.
-4. Inspect `options` in the output. Each entry has `title` and `id`.
+2. Import [browse.json](browse.json) and select the account, or add a
+   **Capacities Read** node after Start. In the **Operation** dropdown,
+   select **Browse by Name or ID**. A second dropdown named **Browse**
+   appears. Choose what to look up and run the node with one item (`{}`).
+   The sample starts with **Object types (structures)**.
+3. Inspect `options` in the output. Each entry has `title` and `id`.
    To use one result, enter its ID or exact title in **Select one result** and
    test again. Map `{{ $json.id }}` into the next node. If two titles match,
    select an ID or narrow the search. Selection applies to the current result
    page. Prefer stable IDs for scheduled writes.
+
+**Finding a collection ID:** Keep your **List by Collection** node as
+configured. In a separate **Capacities Read** node with the same account,
+set **Operation** to **Browse by Name or ID** and **Browse** to
+**Collections**. Leave **Find by name** blank to list all collections.
+Click **Test this node**. If it is disabled because there is no recorded
+input, use **Load input** first. Copy the `id` next to the desired `title`
+in `options` into **Collection ID** on the original node.
 
 | Browse | Find by name | What comes back |
 |---|---|---|

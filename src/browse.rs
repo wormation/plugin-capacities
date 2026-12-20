@@ -17,7 +17,7 @@ impl Browser {
     ) -> Result<Self, String> {
         let structure = structure.trim().to_owned();
         if !structure.is_empty() && !payload::structure(&structure) {
-            return Err("Use Browse → Object types to find a structure ID".into());
+            return Err("Select “Object types (structures)” in the Browse dropdown and run the node to find a valid object type ID.".into());
         }
         if search.trim().is_empty() && target == "objects" && structure.is_empty() {
             return Err("Enter a name or an object type ID to browse objects".into());

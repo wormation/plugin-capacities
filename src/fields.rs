@@ -161,6 +161,14 @@ fn switch(name: &str, label: &str, ops: &[&str]) -> Value {
     f
 }
 
+fn lookup_hint(target: &str) -> String {
+    format!(
+        "In a separate Capacities Read node, set Operation to “Browse by Name or ID” and Browse to “{target}”. Run it and copy the ID from options."
+    )
+}
+
+const OBJECT_HINT: &str = "In Capacities Read, set Operation to “Browse by Name or ID”, choose Objects and search by name. Copy the ID or map {{ $json.id }} after selecting one match.";
+
 fn reads() -> Vec<Value> {
     let pages = [
         "listByStructure",
@@ -208,7 +216,7 @@ fn reads() -> Vec<Value> {
             Field::text("browseStructure", "Object type ID")
                 .templates()
                 .placeholder("RootPage")
-                .description("Required for objects without a name filter. Use Browse → Object types to find an ID."),
+                .description("Required for objects without a name filter. To find an ID, select “Object types (structures)” in the Browse dropdown above and run the node."),
             &["objects", "collections", "properties"],
         ),
         browse(
@@ -227,19 +235,20 @@ fn reads() -> Vec<Value> {
         field(
             Field::identifier("objectId", "Object ID")
                 .templates()
-                .description("Map {{ $json.id }} from Browse after selecting one result."),
+                .description(OBJECT_HINT),
             &["getObject", "getMarkdown", "listBacklinks"],
         ),
         field(
-            Field::identifier("structureId", "Structure ID").templates().placeholder("RootPage"),
+            Field::identifier("structureId", "Structure ID").templates().placeholder("RootPage")
+                .description(&lookup_hint("Object types (structures)")),
             &["listByStructure"],
         ),
         field(
-            Field::identifier("tagId", "Tag ID").templates().description("Use Browse → Tags to find an ID."),
+            Field::identifier("tagId", "Tag ID").templates().description(&lookup_hint("Tags")),
             &["listByTag"],
         ),
         field(
-            Field::identifier("collectionId", "Collection ID").templates().description("Use Browse → Collections to find an ID."),
+            Field::identifier("collectionId", "Collection ID").templates().description(&lookup_hint("Collections")),
             &["listByCollection"],
         ),
         field(
@@ -329,13 +338,13 @@ fn writes() -> Vec<Value> {
             Field::identifier("structureId", "Structure ID")
                 .templates()
                 .placeholder("RootPage")
-                .description("Enter RootPage for pages or map the ID from Browse → Object types."),
+                .description(&lookup_hint("Object types (structures)")),
             &["createObject", "createStructuredObject"],
         ),
         field(
             Field::identifier("objectId", "Object ID")
                 .templates()
-                .description("Map {{ $json.id }} from Browse after selecting one result."),
+                .description(OBJECT_HINT),
             &[
                 "updateObject",
                 "updateFromMarkdown",

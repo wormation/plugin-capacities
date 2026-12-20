@@ -7,7 +7,7 @@
       "name": "Capacities \u00b7 browse your space",
       "credentials": [
         {
-          "type": "plugin:d3ab9cba97218a84346b98c3b5c039c657f59ab90820ec100edb8792a89f06b8",
+          "type": "plugin:6463d39d7617da29fa548a3fb404f9e4a3b8f183a320a70f9b74b21074309c68",
           "name": "Capacities read account"
         }
       ],
@@ -35,7 +35,7 @@
           },
           {
             "id": "browse",
-            "type": "tenantpkg.capacities.capacities.read@1.0.0:d39bd06f3f25ed4bd1f498a8bf56ea24ec165e56c8619cef822a882e02c1ab52",
+            "type": "tenantpkg.capacities.capacities.read@1.0.0:85a4757595b3fa3ff97ff89256c591afc5437962b377487cf32bf1b5d75ea7ca",
             "position": {
               "x": 270,
               "y": 0

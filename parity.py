@@ -233,17 +233,21 @@ def check_routes(api, call, calls, kinds, credential, activation):
     assert read("getMarkdown", "/object/markdown", objectId="{{ $json.id }}")["markdown"] == "# Note"
     assert read("searchObjects", "/objects/search", "POST", query="note") == MATCHES[0]
     assert read("searchObjects", "/objects/search", "POST", query="two", keepPage=True) == {"results": MATCHES}
+    collection, = read("browse", "/space/structures", browseFor="collections")["options"]
+    assert collection == {"id": OBJECT, "title": "Test", "structureId": "RootPage"}
     for suffix, op, key in [("structure", "listByStructure", "structureId"), ("tag", "listByTag", "tagId"),
                             ("collection", "listByCollection", "collectionId"), ("backlinks", "listBacklinks", "objectId")]:
-        assert read(op, "/objects/" + suffix, **{key: OBJECT}) == MATCHES[0]
-        page = read(op, "/objects/" + suffix, keepPage=True, **{key: OBJECT})
+        target = collection["id"] if key == "collectionId" else OBJECT
+        assert read(op, "/objects/" + suffix, **{key: target}) == MATCHES[0]
+        assert parse_qs(urlsplit(calls[-1][1]).query)["id"] == [target]
+        page = read(op, "/objects/" + suffix, keepPage=True, **{key: target})
         assert page["nextCursor"] == OBJECT and page["hasMore"]
     assert read("listByTime", "/objects/time", **{"from": "2026-01-01T00:00:00Z"}) == MATCHES[0]
     assert not read("listByTime", "/objects/time", cursor=OBJECT, mode="lastUpdated", keepPage=True,
                     structureIds='["RootPage","RootTag"]', **{"from": "2026-01-01T00:00:00Z"})["hasMore"]
     params = parse_qs(urlsplit(calls[-1][1]).query)
     assert params["range[from]"] == ["2026-01-01T00:00:00Z"] and params["structureId"] == ["RootPage", "RootTag"]
-    for target in ["structures", "properties", "collections"]:
+    for target in ["structures", "properties"]:
         assert read("browse", "/space/structures", browseFor=target)["options"][0]["title"]
     assert read("browse", "/objects/structure", browseFor="tags")["nextCursor"] == OBJECT
     assert read("browse", "/objects/structure", browseFor="tags", browseCursor=OBJECT) == {
