@@ -1,0 +1,53 @@
+{
+  "format": 1,
+  "variables": {},
+  "flows": [
+    {
+      "key": "3221545e-2c2d-4c26-961e-12d3859b624c",
+      "name": "Capacities \u00b7 browse your space",
+      "credentials": [
+        {
+          "type": "plugin:d3ab9cba97218a84346b98c3b5c039c657f59ab90820ec100edb8792a89f06b8",
+          "name": "Capacities read account"
+        }
+      ],
+      "settings": {
+        "tags": [
+          "node-smoke-test"
+        ]
+      },
+      "definition": {
+        "edges": [
+          {
+            "from": "start",
+            "to": "browse"
+          }
+        ],
+        "nodes": [
+          {
+            "id": "start",
+            "type": "trigger.start",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "config": {}
+          },
+          {
+            "id": "browse",
+            "type": "tenantpkg.capacities.capacities.read@1.0.0:d39bd06f3f25ed4bd1f498a8bf56ea24ec165e56c8619cef822a882e02c1ab52",
+            "position": {
+              "x": 270,
+              "y": 0
+            },
+            "config": {
+              "operation": "browse",
+              "browseFor": "structures",
+              "credential": "rustmation:credential:0"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

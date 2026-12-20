@@ -1,5 +1,549 @@
 use super::*;
+fn run(
+    c: &Value,
+    items: &[Value],
+    offset: u32,
+    collect: bool,
+    render: impl Fn(&str, &Source) -> Result<Value, String>,
+    send: impl FnMut(HttpRequest) -> Result<HttpResponse, String>,
+) -> Result<Vec<Outcome>, NodeError> {
+    Window {
+        kind: WRITE,
+        offset,
+        collect,
+    }
+    .run(c, items, &Cell::new(OUTPUT_LIMIT), render, send)
+}
+fn prepare(
+    c: &Value,
+    item: &Value,
+    name: &str,
+    render: impl Fn(&str) -> Result<Value, String>,
+) -> Result<HttpRequest, String> {
+    let op = fields::operation(WRITE, &json!({"operation":name}))?;
+    Ok(request::prepare(c, item, op, render)?.request)
+}
 const SPACE: &str = "ac7abb59-b1fd-4102-b549-78e5443610ac";
+const OBJECT: &str = "7d2e7f8a-4c3b-4e1d-9f0a-123456789abc";
+
+#[test]
+fn manifest_and_complete_schemas_match_sdk() {
+    use wormation_plugin_sdk::forms;
+    let m: Value = toml::from_str(include_str!("../manifest.toml")).unwrap();
+    assert_eq!(m["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(m["hosts"], json!(["api.capacities.io"]));
+    assert_eq!(m["kinds"], json!([WRITE, READ]));
+    let generated = forms::connection(&json!({"kind":"bearer","id":"account","label":"Capacities",
+        "kinds":[WRITE,READ],"origin":BASE,"fields":{"token":{"label":"API token"}}}))
+    .unwrap();
+    for k in ["credential_types", "credential_bindings"] {
+        assert_eq!(m[k], generated[k]);
+    }
+    for d in fields::descriptors() {
+        let schema = forms::schema(serde_json::from_str(&d.config_schema).unwrap()).unwrap();
+        let fields = schema["fields"].as_array().unwrap();
+        assert_eq!(fields[0]["name"], "operation");
+        assert_eq!(fields[0]["runtimeExpression"], false);
+        assert_eq!(d.category, "Integrations");
+        assert!(!d.automatic_retry);
+        assert_eq!(m["execution"][&d.kind]["automatic_retry"], false);
+        for field in fields {
+            if field["type"] == "boolean" {
+                assert_eq!(field["default"], false);
+                assert_eq!(field["runtimeExpression"], false);
+            }
+            if field["type"] == "code" {
+                assert_eq!(field["jsonTemplate"], true);
+                assert_eq!(field["expression"], true);
+            }
+        }
+    }
+}
+
+#[test]
+fn official_snapshot_covers_all_routes_when_available() {
+    let path = std::path::Path::new("capacities-api.json");
+    if !path.exists() {
+        return;
+    }
+    let doc: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(doc["info"]["version"], "1.0.0");
+    let mut count = 0;
+    for (path, methods) in doc["paths"].as_object().unwrap() {
+        if path.starts_with("/object/media/upload") {
+            continue;
+        }
+        for (method, spec) in methods.as_object().unwrap() {
+            let (kind, ops) = if method == "get" || path == "/objects/search" {
+                (READ, fields::READS)
+            } else {
+                (WRITE, fields::WRITES)
+            };
+            let matched: Vec<_> = ops
+                .iter()
+                .filter(|o| o.method.eq_ignore_ascii_case(method) && o.path == path)
+                .collect();
+            assert_eq!(matched.len(), 1, "{method} {path}");
+            let op = matched[0].name;
+            let mut query = Vec::new();
+            let mut key = false;
+            for param in spec["parameters"].as_array().into_iter().flatten() {
+                match param["in"].as_str() {
+                    Some("header") if param["name"] == "Idempotency-Key" => key = true,
+                    Some("query") => query.push(param["name"].as_str().unwrap()),
+                    _ => panic!("unhandled parameter on {op}"),
+                }
+            }
+            assert_eq!(key, kind == WRITE && method == "post");
+            let expected: &[&str] = match op {
+                "getObject" | "getMarkdown" => &["id"],
+                "deleteObject" => &["hardDelete", "id"],
+                "deleteBlock" => &["blockId", "objectId"],
+                "listByTime" => &["cursor", "mode", "pageSize", "range", "structureId"],
+                name if name.starts_with("list") => &["cursor", "id", "pageSize"],
+                _ => &[],
+            };
+            query.sort_unstable();
+            assert_eq!(query, expected, "{op}");
+            let required = |schema: &Value| {
+                let mut keys: Vec<String> = schema["required"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|v| v.as_str().unwrap().to_owned())
+                    .collect();
+                keys.sort_unstable();
+                keys
+            };
+            let body = &spec["requestBody"]["content"]["application/json"]["schema"];
+            let inputs: &[&str] = match op {
+                "searchObjects" => &["query"],
+                "createObject" => &["markdown", "structureId"],
+                "createStructuredObject" => &["structureId"],
+                "updateObject" | "appendBlocks" => &["id"],
+                "updateFromMarkdown" => &["id", "markdown"],
+                "saveWebLink" => &["url"],
+                "updateBlock" => &["block", "blockId", "id"],
+                _ => &[],
+            };
+            assert_eq!(required(body), inputs, "{op}");
+            let response = &spec["responses"]["200"]["content"]["application/json"]["schema"];
+            let result: &[&str] = match op {
+                "getSpace" => &["id", "title"],
+                "getStructures" => &["structures"],
+                "getMarkdown" => &["id", "markdown", "structureId"],
+                "searchObjects" => &["results"],
+                name if name.starts_with("list") => &["hasMore", "nextCursor", "results"],
+                "appendDailyNote" | "deleteObject" => &[],
+                _ => &["collections", "id", "properties", "structureId"],
+            };
+            assert_eq!(required(response), result, "{op}");
+            count += 1;
+        }
+    }
+    assert_eq!(count, 20);
+    assert_eq!(fields::READS.len() + fields::WRITES.len(), count + 1);
+}
+
+fn build_request(kind: &str, c: Value) -> Result<request::Prepared, String> {
+    let op = fields::operation(kind, &c)?;
+    request::validate(&c, op)?;
+    request::prepare(&c, &json!({}), op, |key| Ok(c[key].clone()))
+}
+
+#[test]
+fn malformed_pages_and_provider_errors_fail_without_echoing_content() {
+    let c = json!({"operation":"browse","browseFor":"tags"});
+    let row = json!({"id":OBJECT,"structureId":"RootPage","title":"private"});
+    for (status, data, hint) in [
+        (
+            200,
+            json!({"results":[],"nextCursor":null,"hasMore":true}),
+            "cursor",
+        ),
+        (
+            200,
+            json!({"results":[row],"nextCursor":null,"hasMore":false}),
+            "lookup",
+        ),
+        (401, json!({"message":"private"}), "401"),
+        (429, json!({"message":"private"}), "rate limit"),
+        (503, json!({"message":"private"}), "503"),
+    ] {
+        let out = Window {
+            kind: READ,
+            offset: 0,
+            collect: false,
+        }
+        .run(
+            &c,
+            &[json!({})],
+            &Cell::new(OUTPUT_LIMIT),
+            |_, _| panic!(),
+            |_| {
+                Ok(HttpResponse {
+                    status,
+                    ..reply(data.clone())
+                })
+            },
+        )
+        .unwrap();
+        let error = failure(&out[0], 0);
+        assert!(error.contains(hint) && !error.contains("private"));
+    }
+}
+
+#[test]
+fn writable_blocks_and_dates_follow_the_schema() {
+    assert!(payload::block(&json!({"type":"EntityBlock","entityId":null})).is_ok());
+    for block in [
+        json!({"type":"TextBlock","tokens":[{"type":"LinkToken","text":"today","date":{}}]}),
+        json!({"type":"TextBlock","toggle":{"isOpen":"false"}}),
+        json!({"type":"GridBlock","columns":[[]],"dividers":[]}),
+        json!({"type":"EntityBlock"}),
+    ] {
+        assert!(payload::block(&block).is_err());
+    }
+    let mut props = json!({"due":{"type":"date","date":{"start":"2026-01-02","recurrence":{
+        "schedulingMode":"completionDate","interval":{"amount":1,"unit":"week"}}}}});
+    assert!(payload::properties(&props).is_ok());
+    props["due"]["date"]["recurrence"]["interval"]["amount"] = json!(0);
+    assert!(payload::properties(&props).is_err());
+    assert!(payload::parse_uuid("ffffffff-ffff-ffff-ffff-ffffffffffff").is_some());
+    assert!(payload::parse_uuid("00000000-0000-0000-0000-000000000001").is_none());
+}
+
+#[test]
+fn delete_requires_separate_static_confirmation_before_lookup() {
+    for config in [
+        json!({"operation":"deleteBlock","confirmDeleteObject":true}),
+        json!({"operation":"deleteObject","confirmDeleteBlock":true}),
+        json!({"operation":"deleteObject","confirmDeleteObject":"true"}),
+        json!({"operation":"deleteObject","confirmDeleteObject":true,"hardDelete":true}),
+        json!({"operation":"deleteObject","confirmDeleteObject":true,"hardDelete":true,"confirmPermanent":"{{ true }}"}),
+        json!({"operation":"updateObject","deleteRequested":true}),
+        json!({"operation":"deleteObject","$expressions":{"confirmDeleteObject":"{{ true }}"}}),
+        json!({"operation":"getSpace"}),
+        json!({"baseUrl":"https://other.invalid"}),
+    ] {
+        let mut c = config;
+        c["spaceId"] = json!(SPACE);
+        assert!(matches!(
+            run(&c, &[json!({})], 0, true, |_, _| panic!(), |_| panic!()),
+            Err(NodeError::Config(_))
+        ));
+    }
+    for hard in [true, false] {
+        let c = json!({"operation":"deleteObject","objectId":OBJECT,"spaceId":SPACE,
+            "confirmDeleteObject":true,"confirmPermanent":true,"hardDelete":hard,"retryKey":"hidden"});
+        let rows = run(
+            &c,
+            &[json!({})],
+            15,
+            false,
+            |k, _| Ok(c[k].clone()),
+            |req| {
+                assert_eq!(req.method, "DELETE");
+                assert_eq!(
+                    req.url,
+                    format!(
+                        "{BASE}/object?id={OBJECT}{}",
+                        if hard { "&hardDelete=true" } else { "" }
+                    )
+                );
+                assert_eq!(req.headers.len(), 1);
+                assert!(req.body.is_none());
+                Ok(reply(Value::Null))
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            success(&rows[0], 15),
+            json!({"status":if hard{"deleted"}else{"trashed"},"id":OBJECT,"spaceId":SPACE})
+        );
+    }
+}
+
+#[test]
+fn result_items_preserve_order_duplicates_and_global_input_indices() {
+    let first = json!({"id":OBJECT,"structureId":"RootPage","title":"B","other":{"results":[1,2]}});
+    let second = json!({"id":SPACE,"structureId":"RootTag","title":"A"});
+    let config = json!({"operation":"searchObjects","query":"demo"});
+    let budget = Cell::new(OUTPUT_LIMIT);
+    let mut replies = [
+        json!({"results":[]}),
+        json!({"results":[first,second,first]}),
+        json!({"results":[second]}),
+    ]
+    .into_iter();
+    let mut output = Vec::new();
+    for (offset, count) in [(13, 2), (15, 1)] {
+        let rows = Window {
+            kind: READ,
+            offset,
+            collect: false,
+        }
+        .run(
+            &config,
+            &vec![json!({}); count],
+            &budget,
+            |k, _| Ok(config[k].clone()),
+            |_| Ok(reply(replies.next().unwrap())),
+        )
+        .unwrap();
+        output.extend(rows);
+    }
+    assert_eq!(output.len(), 4);
+    assert_eq!(success(&output[0], 14), first);
+    assert_eq!(success(&output[1], 14), second);
+    assert_eq!(success(&output[2], 14), first);
+    assert_eq!(success(&output[3], 15), second);
+    assert_eq!(budget.get().items, OUTPUT_LIMIT.items - 4);
+    assert_eq!(
+        budget.get().bytes,
+        OUTPUT_LIMIT.bytes - 2 * (first.to_string().len() + second.to_string().len())
+    );
+}
+
+#[test]
+fn list_and_search_expand_only_valid_results_and_allow_page_mode() {
+    let item = json!({"id":OBJECT,"structureId":"RootPage","title":"Hello"});
+    let window = Window {
+        kind: READ,
+        offset: 0,
+        collect: true,
+    };
+    for operation in [
+        "searchObjects",
+        "listByStructure",
+        "listByTag",
+        "listByCollection",
+        "listBacklinks",
+        "listByTime",
+    ] {
+        let mut config = json!({"operation":operation,"structureId":"RootPage","objectId":OBJECT,
+            "collectionId":OBJECT,"tagId":OBJECT,"from":"2026-01-01T00:00:00Z","query":"hello"});
+        let mut page = json!({"results":[item,item]});
+        if operation != "searchObjects" {
+            page["hasMore"] = json!(false);
+            page["nextCursor"] = Value::Null;
+        }
+        for keep in [false, true] {
+            config["keepPage"] = json!(keep);
+            let mut empty = page.clone();
+            empty["results"] = json!([]);
+            let mut invalid = page.clone();
+            invalid["results"][1] = Value::Null;
+            let mut replies = [empty.clone(), invalid, page.clone()].into_iter();
+            let output = window
+                .run(
+                    &config,
+                    &[json!({}), json!({}), json!({})],
+                    &Cell::new(OUTPUT_LIMIT),
+                    |k, _| Ok(config[k].clone()),
+                    |_| Ok(reply(replies.next().unwrap())),
+                )
+                .unwrap();
+            assert_eq!(output.len(), 3);
+            if keep {
+                assert_eq!(success(&output[0], 0), empty);
+                assert!(failure(&output[1], 1).contains("Invalid"));
+                assert_eq!(success(&output[2], 2), page);
+            } else {
+                assert!(failure(&output[0], 1).contains("Invalid"));
+                assert_eq!(success(&output[1], 2), item);
+                assert_eq!(success(&output[2], 2), item);
+            }
+        }
+        config["keepPage"] = json!("true");
+        assert!(matches!(
+            window.run(
+                &config,
+                &[json!({})],
+                &Cell::new(OUTPUT_LIMIT),
+                |_, _| panic!(),
+                |_| panic!()
+            ),
+            Err(NodeError::Config(_))
+        ));
+    }
+}
+
+#[test]
+fn expansion_respects_the_remaining_item_budget() {
+    let config = json!({"operation":"searchObjects","query":"example"});
+    let item = json!({"id":SPACE,"structureId":"RootPage","title":"Hello"});
+    let budget = Cell::new(Budget {
+        items: 1,
+        ..OUTPUT_LIMIT
+    });
+    let result = Window {
+        kind: READ,
+        offset: 15,
+        collect: true,
+    }
+    .run(
+        &config,
+        &[json!({})],
+        &budget,
+        |k, _| Ok(config[k].clone()),
+        |_| Ok(reply(json!({"results":[item,item]}))),
+    );
+    assert!(
+        matches!(result,Err(NodeError::Execution(message)) if message.contains("output limit"))
+    );
+}
+
+#[test]
+fn read_pages_keep_results_and_typed_filters() {
+    let config = json!({"operation":"listByTime","mode":"lastUpdated","structureIds":["RootPage",SPACE],"keepPage":true,
+        "from":"2026-01-01T00:00:00Z","cursor":OBJECT,"pageSize":1,"retryKey":"hidden"});
+    let page = json!({"results":[],"nextCursor":null,"hasMore":false});
+    let window = Window {
+        kind: READ,
+        offset: 15,
+        collect: false,
+    };
+    let rows=window.run(&config,&[json!({})],&Cell::new(OUTPUT_LIMIT), |k,source|{
+        assert_eq!(source.index,15);
+        Ok(config[k].clone())
+    },|r|{
+        assert_eq!(r.method,"GET");
+        assert_eq!(r.url,format!("{BASE}/objects/time?mode=lastUpdated&range%5Bfrom%5D=2026-01-01T00%3A00%3A00Z&structureId=RootPage&structureId={SPACE}&cursor={OBJECT}&pageSize=1"));
+        assert_eq!(r.headers.len(),1);
+        Ok(reply(page.clone()))
+    }).unwrap();
+    assert_eq!(success(&rows[0], 15), page);
+    for c in [
+        json!({"operation":"listByTime"}),
+        json!({"operation":"listByTime","from":"no"}),
+        json!({"operation":"listByTime","to":"2026-01-01T00:00:00Z","from":"2026-02-01T00:00:00Z"}),
+        json!({"operation":"listByTag","tagId":SPACE,"pageSize":101}),
+        json!({"operation":"searchObjects","query":"x","limit":0}),
+        json!({"operation":"searchObjects","query":"x","structureIds":[]}),
+        json!({"operation":"searchObjects","query":"x","structureIds":vec!["RootPage";26]}),
+        json!({"operation":"searchObjects","query":"q".repeat(513)}),
+        json!({"operation":"listByCollection","collectionId":SPACE,"cursor":"?bad"}),
+        json!({"operation":"deleteObject"}),
+    ] {
+        assert!(build_request(READ, c).is_err());
+    }
+}
+
+#[test]
+fn browse_orders_deduplicates_and_requires_unambiguous_selection() {
+    let data = json!({"results":[{"id":SPACE,"title":"zoo","structureId":"RootTag"},
+        {"id":OBJECT,"title":"Alpha","structureId":"RootTag"},{"id":SPACE,"title":"zoo","structureId":"RootTag"}]});
+    let browse = |pick: &str| {
+        build_request(
+            READ,
+            json!({"operation":"browse","browseFor":"tags","searchText":"a","pick":pick}),
+        )
+        .unwrap()
+    };
+    let p = browse("");
+    assert_eq!(p.request.url, format!("{BASE}/objects/search"));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&p.request.body.unwrap()).unwrap(),
+        json!({"query":"a","structureIds":["RootTag"],"limit":50})
+    );
+    let options = p.browse.unwrap().results(&data).unwrap();
+    assert_eq!(options["options"].as_array().unwrap().len(), 2);
+    assert_eq!(options["options"][0]["id"], OBJECT);
+    assert_eq!(
+        browse("ALPHA").browse.unwrap().results(&data).unwrap()["id"],
+        OBJECT
+    );
+    assert!(browse("missing").browse.unwrap().results(&data).is_err());
+    let mut duplicate = data;
+    duplicate["results"][0]["title"] = json!("Alpha");
+    assert!(browse("Alpha").browse.unwrap().results(&duplicate).is_err());
+    assert_eq!(
+        browse(SPACE).browse.unwrap().results(&duplicate).unwrap()["title"],
+        "Alpha"
+    );
+    let props = json!({"structures":[{"id":"RootPage","propertyDefinitions":[{"id":"title","name":"","writable":true}]},
+        {"id":"RootTask","propertyDefinitions":[{"id":"title","name":"Title"}]}]});
+    let p=build_request(READ,json!({"operation":"browse","browseFor":"properties","browseStructure":"RootPage","pick":"title"})).unwrap();
+    assert_eq!(
+        p.browse.unwrap().results(&props).unwrap(),
+        json!({"title":"title","id":"title","structureId":"RootPage","writable":true})
+    );
+}
+
+#[test]
+fn structured_requests_preserve_types_and_ignore_inactive_fields() {
+    let body = |mut c: Value| {
+        c["spaceId"] = json!(SPACE);
+        let p = build_request(WRITE, c).unwrap();
+        serde_json::from_slice::<Value>(&p.request.body.unwrap()).unwrap()
+    };
+    let props = json!({"a":{"type":"number","number":{"value":0}},"b":{"type":"boolean","boolean":{"value":false}}});
+    assert_eq!(
+        body(
+            json!({"operation":"updateObject","objectId":OBJECT,"properties":props,"collections":[],"confirmDeleteObject":true})
+        ),
+        json!({"id":OBJECT,"properties":props,"collections":[]})
+    );
+    let blocks = json!([{"type":"GroupBlock","blocks":[{"type":"HorizontalLineBlock"}]}]);
+    assert_eq!(
+        body(
+            json!({"operation":"appendDailyNote","blocks":blocks,"contentFormat":"blocks","markdown":"ignored","noTimeStamp":true})
+        ),
+        json!({"blocks":blocks,"noTimeStamp":true})
+    );
+    assert_eq!(
+        body(
+            json!({"operation":"appendBlocks","objectId":OBJECT,"markdown":"Hello","position":"after_block","afterBlockId":"abc","parentBlockId":"ignored"})
+        ),
+        json!({"id":OBJECT,"markdown":"Hello","position":{"type":"after_block","after_block":{"id":"abc"}}})
+    );
+    assert_eq!(
+        body(
+            json!({"operation":"saveWebLink","url":"https://example.test","title":"Note","description":"Example"})
+        ),
+        json!({"url":"https://example.test/","properties":{"title":{"type":"title","title":{"value":"Note"}},"description":{"type":"text","text":{"value":"Example"}}}})
+    );
+    for mut c in [
+        json!({"operation":"updateObject","objectId":OBJECT}),
+        json!({"operation":"updateObject","objectId":OBJECT,"collections":[false]}),
+        json!({"operation":"updateObject","objectId":OBJECT,"properties":{"x":{"type":"number","number":{"value":"one"}}}}),
+        json!({"operation":"appendDailyNote","contentFormat":"blocks","blocks":[]}),
+        json!({"operation":"appendDailyNote","contentFormat":"blocks","blocks":[{"type":"GroupBlock","blocks":[{"type":"TextBlock","id":"nested"}]}]}),
+        json!({"operation":"updateFromMarkdown","objectId":OBJECT,"markdown":"plain text"}),
+        json!({"operation":"updateBlock","objectId":OBJECT,"blockId":"x","block":{"type":"CodeBlock","text":"missing lang"}}),
+    ] {
+        c["spaceId"] = json!(SPACE);
+        assert!(build_request(WRITE, c).is_err());
+    }
+}
+
+#[test]
+fn output_budget_stops_before_next_write_across_windows() {
+    let budget = Cell::new(Budget {
+        bytes: RESPONSE_LIMIT,
+        ..OUTPUT_LIMIT
+    });
+    let c = json!({"spaceId":SPACE});
+    for offset in [15, 30] {
+        let result = Window {
+            kind: WRITE,
+            offset,
+            collect: true,
+        }
+        .run(
+            &c,
+            &[json!({"markdown":"ok"})],
+            &budget,
+            |_, _| panic!(),
+            |_| {
+                assert_eq!(offset, 15);
+                Ok(reply(Value::Null))
+            },
+        );
+        assert_eq!(result.is_ok(), offset == 15);
+    }
+}
 fn success(row: &Outcome, index: u32) -> Value {
     let Outcome::Item(item) = row else {
         panic!("expected a successful write")
