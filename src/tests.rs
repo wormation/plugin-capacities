@@ -1,10 +1,23 @@
 use super::*;
 const SPACE: &str = "ac7abb59-b1fd-4102-b549-78e5443610ac";
-fn success(row: &Outcome) -> Value {
+fn success(row: &Outcome, index: u32) -> Value {
     let Outcome::Item(item) = row else {
         panic!("expected a successful write")
     };
+    assert_eq!(item.port, "main");
+    let origin = item.origin.as_ref().unwrap();
+    assert_eq!((origin.port.as_str(), origin.index), ("main", index));
     serde_json::from_str(&item.item).unwrap()
+}
+fn failure(row: &Outcome, index: u32) -> &str {
+    let Outcome::Failure(error) = row else {
+        panic!("expected an item error")
+    };
+    assert_eq!(
+        (error.origin.port.as_str(), error.origin.index),
+        ("main", index)
+    );
+    &error.message
 }
 fn reply(body: Value) -> HttpResponse {
     HttpResponse {
@@ -46,6 +59,7 @@ fn append_preflights_once_and_accepts_empty_replies() {
     )
     .unwrap();
     assert_eq!(calls.len(), 3);
+    assert_eq!(output.len(), 2);
     assert_eq!(calls[0].method, "GET");
     assert_eq!(calls[0].url, format!("{BASE}/space"));
     for (index, (md, key)) in [("first", "a"), ("second", "b")].into_iter().enumerate() {
@@ -59,7 +73,7 @@ fn append_preflights_once_and_accepts_empty_replies() {
         );
         assert_eq!(r.max_response_bytes, 0);
         assert_eq!(
-            success(&output[index]),
+            success(&output[index], index as u32),
             json!({"spaceId":SPACE,"status":"accepted"})
         );
     }
@@ -74,6 +88,7 @@ fn object_and_link() {
         ),
         ("saveWebLink", "url", json!({"url":"https://example.org/"})),
     ] {
+        let mut methods = vec![];
         let result = run(
             &json!({"spaceId":SPACE,"operation":op,"structureId":"RootPage"}),
             &[json!({"markdown":"hi","url":"https://example.org"})],
@@ -81,6 +96,7 @@ fn object_and_link() {
             false,
             |_, _| panic!("default"),
             |req| {
+                methods.push(req.method.clone());
                 assert!(
                     req.headers
                         .contains(&("X-Capacities-Api-Version".into(), "1.0.0".into()))
@@ -93,12 +109,18 @@ fn object_and_link() {
                     serde_json::from_slice::<Value>(&req.body.unwrap()).unwrap(),
                     body
                 );
-                Ok(reply(json!({"id":Uuid::nil()})))
+                Ok(HttpResponse {
+                    status: 201,
+                    headers: vec![("X-Request-Id".into(), "private".into())],
+                    ..reply(json!({"id":Uuid::nil(), "status":"created", "body":"private"}))
+                })
             },
         )
         .unwrap();
+        assert_eq!(methods, ["GET", "POST"]);
+        assert_eq!(result.len(), 1);
         assert_eq!(
-            success(&result[0]),
+            success(&result[0], 0),
             json!({"spaceId":SPACE,"id":Uuid::nil()})
         );
     }
@@ -131,21 +153,36 @@ fn limits_and_invalid_input() {
     }
 }
 #[test]
-fn window_counts_and_global_failures() {
+fn one_lookup_and_distinct_keys_and_origins_across_windows() {
     for n in [0, 1, 15, 16, 31, 1024] {
         let mut calls = (0, 0);
         for offset in (0..n.max(1)).step_by(15) {
             let items = vec![json!({"markdown":"hi"}); (n - offset).min(15)];
             let rows = run(
-                &json!({"spaceId":SPACE}),
+                &json!({"spaceId":SPACE,"retryKey":"{{ $json.key }}"}),
                 &items,
                 offset as u32,
                 true,
-                |_, _| panic!(),
+                |name, origin| {
+                    assert_eq!((name, origin.port.as_str()), ("retryKey", "main"));
+                    Ok(json!(format!("key-{}", origin.index)))
+                },
                 |req| {
                     if req.method == "GET" {
+                        assert_eq!(calls, (0, 0));
+                        assert_eq!(req.url, format!("{BASE}/space"));
+                        assert!(
+                            !req.headers
+                                .iter()
+                                .any(|(name, _)| name == "Idempotency-Key")
+                        );
                         calls.0 += 1
                     } else {
+                        assert_eq!(req.method, "POST");
+                        assert!(
+                            req.headers
+                                .contains(&("Idempotency-Key".into(), format!("key-{}", calls.1)))
+                        );
                         calls.1 += 1
                     }
                     Ok(reply(json!({"id":SPACE})))
@@ -153,9 +190,18 @@ fn window_counts_and_global_failures() {
             )
             .unwrap();
             assert_eq!(rows.len(), items.len());
+            for (index, row) in rows.iter().enumerate() {
+                assert_eq!(
+                    success(row, (offset + index) as u32),
+                    json!({"spaceId":SPACE,"status":"accepted"})
+                );
+            }
         }
         assert_eq!(calls, (1, n));
     }
+}
+#[test]
+fn validation_failure_stops_or_collects_with_global_origins() {
     for collect in [false, true] {
         let mut writes = 0;
         let rows = run(
@@ -176,11 +222,12 @@ fn window_counts_and_global_failures() {
         )
         .unwrap();
         assert_eq!(writes, 1 + usize::from(collect));
-        assert!(matches!(&rows[1],Outcome::Failure(err) if err.origin.index==16));
+        assert_eq!(rows.len(), writes + 1);
+        let receipt = json!({"spaceId":SPACE,"status":"accepted"});
+        assert_eq!(success(&rows[0], 15), receipt);
+        assert!(failure(&rows[1], 16).contains("Markdown"));
         if collect {
-            assert!(
-                matches!(&rows[2],Outcome::Item(item) if item.origin.as_ref().unwrap().index==17)
-            )
+            assert_eq!(success(&rows[2], 17), receipt);
         }
     }
 }
@@ -191,6 +238,7 @@ fn rejected_writes_explain_the_remedy_without_echoing_provider_data() {
         (422, "supports Markdown"),
         (429, "rate limit"),
     ] {
+        let mut methods = vec![];
         let rows = run(
             &json!({"spaceId":SPACE,"operation":"createObject","structureId":"RootPage"}),
             &[json!({"markdown":"one"})],
@@ -198,6 +246,7 @@ fn rejected_writes_explain_the_remedy_without_echoing_provider_data() {
             false,
             |_, _| panic!(),
             |req| {
+                methods.push(req.method.clone());
                 Ok(if req.method == "GET" {
                     reply(json!({"id":SPACE}))
                 } else {
@@ -209,37 +258,96 @@ fn rejected_writes_explain_the_remedy_without_echoing_provider_data() {
             },
         )
         .unwrap();
-        let [Outcome::Failure(err)] = &rows[..] else {
-            panic!()
-        };
-        assert!(err.message.contains(hint) && err.message.contains(&status.to_string()));
-        assert!(!err.message.contains("sentinel"));
+        assert_eq!(methods, ["GET", "POST"]);
+        assert_eq!(rows.len(), 1);
+        let message = failure(&rows[0], 0);
+        assert!(message.contains(hint) && message.contains(&status.to_string()));
+        assert!(!message.contains("sentinel"));
     }
 }
 
 #[test]
-fn wrong_space_and_timeout_do_not_repeat() {
-    for correct in [false, true] {
-        let mut posts = 0;
+fn failed_lookup_never_writes_even_when_collecting() {
+    for lookup in [
+        Err("transport sentinel".into()),
+        Ok(HttpResponse {
+            status: 403,
+            ..reply(json!({"id":SPACE}))
+        }),
+        Ok(reply(json!({"id":Uuid::nil()}))),
+    ] {
+        let mut lookup = Some(lookup);
         let result = run(
             &json!({"spaceId":SPACE}),
             &[json!({"markdown":"one"}), json!({"markdown":"two"})],
             0,
-            false,
+            true,
             |_, _| panic!(),
             |req| {
-                if req.method == "GET" {
-                    return Ok(reply(json!({"id":if correct{SPACE}else{"invalid"}})));
-                }
-                posts += 1;
-                Err("timeout".into())
+                assert_eq!(req.method, "GET");
+                lookup.take().expect("only one lookup")
             },
         );
-        if correct {
-            assert!(matches!(&result.unwrap()[..],[Outcome::Failure(err)] if err.origin.index==0));
-        } else {
-            assert!(result.is_err())
+        assert!(
+            matches!(result, Err(NodeError::Execution(message)) if !message.contains("sentinel"))
+        );
+        assert!(lookup.is_none());
+    }
+}
+
+#[test]
+fn lost_acknowledgement_or_missing_id_never_replays_a_write() {
+    use guest::exports::wormation::node::node::Guest;
+    assert!(!Capacities::descriptors()[0].automatic_retry);
+    let items = [
+        json!({"markdown":"one","url":"https://example.org/a"}),
+        json!({"markdown":"two","url":"https://example.org/b"}),
+    ];
+    for op in ["appendDailyNote", "createObject", "saveWebLink"] {
+        let config = json!({
+            "operation": op, "structureId": "RootPage",
+            "spaceId": SPACE, "retryKey": "{{ $json.key }}"
+        });
+        for collect in [false, true] {
+            let mut keys = vec![];
+            let rows = run(
+                &config,
+                &items,
+                15,
+                collect,
+                |_, origin| Ok(json!(format!("key-{}", origin.index))),
+                |req| {
+                    assert_eq!(req.method, "POST");
+                    let (_, key) = req
+                        .headers
+                        .into_iter()
+                        .find(|(k, _)| k == "Idempotency-Key")
+                        .expect("key on every write");
+                    keys.push(key);
+                    if keys.len() == 1 {
+                        if op == "appendDailyNote" {
+                            return Err("timeout sentinel".into());
+                        }
+                        return Ok(reply(json!({"detail":"sentinel"})));
+                    }
+                    Ok(reply(json!({"id":Uuid::nil()})))
+                },
+            )
+            .unwrap();
+            assert_eq!(keys, &["key-15", "key-16"][..1 + usize::from(collect)]);
+            assert_eq!(rows.len(), keys.len());
+            assert_eq!(
+                failure(&rows[0], 15),
+                "Check the space before repeating the write"
+            );
+            if collect {
+                let expected = if op == "appendDailyNote" {
+                    json!({"spaceId":SPACE,"status":"accepted"})
+                } else {
+                    json!({"spaceId":SPACE,"id":Uuid::nil()})
+                };
+                assert_eq!(success(&rows[1], 16), expected);
+            }
         }
-        assert_eq!(posts, usize::from(correct));
     }
 }

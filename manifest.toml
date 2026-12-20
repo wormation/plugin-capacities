@@ -1,5 +1,5 @@
 id = "capacities"
-version = "0.1.0"
+version = "0.1.1"
 kinds = ["capacities.write"]
 hosts = ["api.capacities.io"]
 icon = "notebook-pen"

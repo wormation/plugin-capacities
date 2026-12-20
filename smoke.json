@@ -7,7 +7,7 @@
       "name": "Capacities \u00b7 daily note",
       "credentials": [
         {
-          "type": "plugin:65cfebca365a0cd356c13576e19d0e3fa030f9921437e8520d023c66d1ef7c1d",
+          "type": "plugin:2f85737d1bb4c4fa84ea48ba4262ca47146b76f05d441bb379844bbbab58dfa1",
           "name": "Capacities smoke account"
         }
       ],
@@ -35,7 +35,7 @@
           },
           {
             "id": "append",
-            "type": "tenantpkg.capacities.capacities.write@0.1.0:30fe77fde82c0cb92cb6aff7f0fb41b936a7d1bcd8b94cc74656b58d43dcf659",
+            "type": "tenantpkg.capacities.capacities.write@0.1.1:d0441fc8192759100cd017e12b9193302714d77e6f5ae56fd2a74b8d84d6c747",
             "position": {
               "x": 270,
               "y": 0

@@ -7,7 +7,7 @@ import tempfile
 
 cli = [os.getenv("WORMATION_SERVER", "wormation-server"), "plugin"]
 with tempfile.TemporaryDirectory() as folder:
-    bundle = Path(folder) / "capacities-0.1.0.wormation-plugin"
+    bundle = Path(folder) / "capacities.wormation-plugin"
     subprocess.run(cli + ["pack", "--manifest", "manifest.toml", "--component",
                           "plugin.wasm", "--output", bundle], check=True)
     config = Path(folder) / "config.json"
