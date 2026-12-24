@@ -7,7 +7,7 @@
       "name": "Capacities · search",
       "credentials": [
         {
-          "type": "plugin:e7baa0586eedb291a4e19746b132603b4a0e6437681bcdc7e5bf0d8061c51566",
+          "type": "plugin:18df2ed85163b2c260eed73fcacdd53ef863845ad1f88ffee7499207020364a2",
           "name": "Capacities account"
         }
       ],
@@ -56,7 +56,7 @@
           },
           {
             "id": "search",
-            "type": "tenantpkg.capacities.capacities.api@2.0.0:023775a0c2bcac35f762ca1445da0e23ef89ed1a3bd857555e89b78e2600af51",
+            "type": "tenantpkg.capacities.capacities.api@2.0.0:4c6209847b759b89955fecd44aada533db6af3dc8bf7939b392895a7add129b4",
             "position": {
               "x": 540,
               "y": 0
