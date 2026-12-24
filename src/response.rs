@@ -55,7 +55,7 @@ pub fn map(
             reply.status
         ));
     }
-    check_status(reply.status, op.label)?;
+    check_status(reply.status, &op.title())?;
     if let Some(space) = space {
         if let Some((id, hard)) = deletion {
             return Ok(vec![

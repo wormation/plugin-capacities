@@ -1,4 +1,8 @@
-"""Verify the installed plugin in the sibling Admin UI using a disposable tenant."""
+"""Verify the installed plugin in the sibling Admin UI using a disposable tenant.
+
+Pass the candidate bundle to check the form. Add the published 1.0.0 bundle to
+check Replace node instead. The two runs are independent.
+"""
 import json
 import os
 from pathlib import Path
@@ -43,66 +47,136 @@ def upload(page, url, bundle, call):
     assert plugin["enabled"] and plugin["version"] == parity.CANDIDATE
     assert plugin["approvedHosts"] == ["api.capacities.io"]
     recipe, = plugin["approvedTypes"]
-    kinds = {kind.split("@")[0].split(".")[-1]: kind for kind in plugin["kinds"]}
-    assert set(kinds) == {"read", "write"}
+    kind, = plugin["kinds"]
+    assert ".capacities.api@" in kind
     print("Upload package, host and credential approval, and activation passed")
-    return kinds, recipe
+    return kind, recipe
 
 
-def verify(page, url, flow, label, name):
+def choose(page, name, query, label):
+    """Search a select by keyboard and check the result."""
+    field = page.locator("#edit-" + name.lower())
+    field.press("Enter")
+    search = page.get_by_label(f"Search {name}", exact=True)
+    search.fill(query)
+    option = page.get_by_role("option")
+    expect(option).to_have_count(1)
+    expect(option).to_have_text(label)
+    search.press("ArrowDown")
+    search.press("Enter")
+    expect(field).to_have_text(label)
+
+
+def verify(page, url, flow, name):
     sign_in(page, f"{url}/flows/{flow['id']}")
-    page.locator(".rm-node").filter(has_text=label).locator(".node-tile").dblclick()
+    page.locator(".rm-node").filter(has_text="Capacities").locator(".node-tile").dblclick()
     picker = page.locator("#edit-credential")
+    resource = page.locator("#edit-resource")
     operation = page.locator("#edit-operation")
+    space = page.locator("#edit-spaceId")
     for expanded in (False, True):
         if expanded:
             page.get_by_role("button", name="Expand node details").click()
         expect(picker).to_contain_text(name)
         expect(picker).to_have_count(1)
+        expect(resource).to_have_text("Space")
+        expect(operation).to_have_text("Get Space")
+        expect(space).to_have_count(0)
         picker.focus()
         for _ in range(3):
             page.keyboard.press("Tab")
+        expect(resource).to_be_focused()
+        page.keyboard.press("Tab")
         expect(operation).to_be_focused()
-    operation.press("Enter")
-    if label.endswith("Read"):
-        page.get_by_role("option", name="List by Structure", exact=True).click()
-        keep = page.locator("#edit-keepPage")
-        expect(keep).not_to_be_checked()
-        keep.click()
-        expect(keep).to_be_checked()
-        operation.press("Enter")
-        page.get_by_role("option", name="List by Collection", exact=True).click()
-        expect(page.locator("#edit-collectionId")).to_be_visible()
-        expect(page.get_by_text("set Operation to “Browse by Name or ID” and Browse to “Collections”")).to_be_visible()
-        expect(page.locator("#edit-browseFor")).to_have_count(0)
-        operation.press("Enter")
-        page.get_by_role("option", name="Browse by Name or ID").click()
-        expect(keep).to_have_count(0)
-        page.locator("#edit-browseFor").press("Enter")
-        page.get_by_role("option", name="Collections", exact=True).click()
-        expect(page.locator("#edit-browseStructure")).to_be_visible()
-        expect(page.locator("#edit-collectionId")).to_have_count(0)
-        page.locator("#edit-browseFor").press("Enter")
-        page.get_by_role("option", name="Tags", exact=True).click()
-        expect(page.locator("#edit-browseCursor")).to_be_visible()
-        expect(page.locator("#edit-browseStructure")).to_have_count(0)
-    else:
-        page.get_by_role("option", name="Delete Object", exact=True).click()
-        expect(page.locator("#edit-confirmPermanent")).to_have_count(0)
-        page.locator("#edit-hardDelete").click()
-        expect(page.locator("#edit-confirmPermanent")).to_be_visible()
-        expect(page.locator("#edit-retryKey")).to_have_count(0)
+
+    choose(page, "Resource", "web", "Web links")
+    expect(operation).to_have_text("Select…")
+    choose(page, "Operation", "bookmark", "Save Web Link")
+    expect(space).to_be_visible()
+    space.fill(parity.SPACE)
+    expect(page.locator("#edit-url")).to_be_visible()
+    choose(page, "Resource", "objects", "Objects")
+    expect(operation).to_have_text("Select…")
     expect(picker).to_contain_text(name)
+
+    keep = page.locator("#edit-keepPage")
+    choose(page, "Operation", "by structure", "List by Structure")
+    expect(space).to_have_count(0)
+    expect(keep).not_to_be_checked()
+    keep.click()
+    expect(keep).to_be_checked()
+    choose(page, "Operation", "by collection", "List by Collection")
+    expect(page.locator("#edit-collectionId")).to_be_visible()
+    expect(page.get_by_text("Operation to “Browse by Name or ID” and Browse to “Collections”")).to_be_visible()
+
+    hard, permanent = page.locator("#edit-hardDelete"), page.locator("#edit-confirmPermanent")
+    confirm = page.locator("#edit-confirmDeleteObject")
+    choose(page, "Operation", "trash", "Delete")
+    expect(space).to_have_value(parity.SPACE)
+    expect(permanent).to_have_count(0)
+    for box in (confirm, hard, permanent):
+        expect(box).not_to_be_checked()
+        box.click()
+        expect(box).to_be_checked()
+    choose(page, "Operation", "backlinks", "List Backlinks")
+    expect(confirm).to_have_count(0)
+    choose(page, "Operation", "trash", "Delete")
+    expect(confirm).not_to_be_checked()
+    expect(hard).not_to_be_checked()
+    expect(permanent).to_have_count(0)
+    hard.click()
+    expect(permanent).not_to_be_checked()
+
+    choose(page, "Resource", "space", "Space")
+    choose(page, "Operation", "find ID", "Browse by Name or ID")
+    expect(keep).to_have_count(0)
+    browse = page.locator("#edit-browseFor")
+    browse.press("Enter")
+    page.get_by_role("option", name="Collections", exact=True).click()
+    expect(page.locator("#edit-browseStructure")).to_be_visible()
+    expect(page.locator("#edit-collectionId")).to_have_count(0)
+    browse.press("Enter")
+    page.get_by_role("option", name="Tags", exact=True).click()
+    expect(page.locator("#edit-browseCursor")).to_be_visible()
+    expect(page.locator("#edit-browseStructure")).to_have_count(0)
     page.get_by_role("button", name="Restore sidebar").click()
     expect(picker).to_contain_text(name)
-    print(label, "picker, keyboard order, conditional fields and account retention passed")
+    expect(operation).to_have_text("Browse by Name or ID")
+    print("Picker, keyboard order, search, dependent operations and confirmation resets passed")
+
+
+def replace(page, url, flow, call, name, account):
+    """Swap a 1.0.0 node. Its settings reset; its ID and connections stay."""
+    sign_in(page, f"{url}/flows/{flow['id']}")
+    page.locator('.vue-flow__node[data-id="edit"]').click(button="right")
+    page.get_by_role("menuitem", name="Replace node…").click()
+    page.get_by_role("combobox", name="Search nodes").fill("capacities")
+    options = page.locator("#quick-add-list").get_by_role("option")
+    options.filter(has_text="Find, read and edit objects").first.click()
+    expect(page.locator("#edit-resource")).to_have_text("Space")
+    picker = page.locator("#edit-credential")
+    expect(picker).not_to_contain_text("space")
+    picker.click()
+    page.get_by_role("option", name=name).click()
+    page.keyboard.press("ControlOrMeta+s")
+
+    def saved():
+        nodes = call("FlowService/GetFlow", id=flow["id"])["flow"]
+        return nodes if any(".capacities.api@" in n["type"] for n in nodes["nodes"]) else None
+    cutover.ready(saved)
+    after = saved()
+    node = next(n for n in after["nodes"] if n["id"] == "edit")
+    config = json.loads(node["configJson"])
+    assert after["edges"] == flow["edges"]
+    assert config["credential"] == account and "spaceId" not in config
+    print("Replace node kept the ID and both connections")
 
 
 def no_http(*_):
     raise AssertionError("Opening or editing a form triggered a provider request")
 
 
-def main(bundle):
+def main(bundle, previous=None):
     with integration.tenant(no_http) as call, sync_playwright() as pw:
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
@@ -116,23 +190,32 @@ def main(bundle):
             cutover.ready(lambda: urllib.request.urlopen(url, timeout=1).status == 200, server)
             browser = pw.chromium.launch(headless=True, executable_path=pw.chromium.executable_path)
             page = browser.new_page()
-            kinds, recipe = upload(page, url, bundle, call)
+            config = {}
+            if previous:
+                kinds, recipe, _ = parity.install(integration, call, previous, parity.BASELINE)
+                kind = kinds["write"]
+                config = dict(credential=parity.create_account(call, recipe), spaceId=parity.SPACE)
+                _, recipe, _ = parity.install(integration, call, bundle, parity.CANDIDATE)
+            else:
+                kind, recipe = upload(page, url, bundle, call)
             page.close()
-            name = "Fixture space"
+            name = "New space"
             account = call("CredentialService/CreateCredential", name=name, type=recipe,
-                           fields={"token": parity.TOKEN})["credential"]
-            for key, kind in kinds.items():
-                label = "Capacities " + key.title()
-                config = {"credential": account["id"]}
-                if key == "write":
-                    config["spaceId"] = parity.SPACE
-                flow = call("FlowService/SaveFlow", flow=dict(name=label, nodes=[
-                    dict(id="start", type="trigger.start", configJson="{}"),
-                    dict(id="edit", type=kind, x=300, configJson=json.dumps(config))],
-                    edges=[{"from": "start", "to": "edit"}]))["flow"]
-                page = browser.new_page(viewport={"width": 1440, "height": 950})
-                verify(page, url, flow, label, name)
-                page.close()
+                           fields={"token": parity.TOKEN})["credential"]["id"]
+            if not previous:
+                config["credential"] = account
+            flow = call("FlowService/SaveFlow", flow=dict(name="Capacities form", nodes=[
+                dict(id="start", type="trigger.start", configJson="{}"),
+                dict(id="edit", type=kind, x=300, configJson=json.dumps(config)),
+                dict(id="out", type="core.set", x=600, configJson="{}")],
+                edges=[{"from": "start", "to": "edit"}, {"from": "edit", "to": "out"}]))["flow"]
+            flow = call("FlowService/GetFlow", id=flow["id"])["flow"]
+            page = browser.new_page(viewport={"width": 1440, "height": 950})
+            if previous:
+                replace(page, url, flow, call, name, account)
+            else:
+                verify(page, url, flow, name)
+            page.close()
             browser.close()
         finally:
             server.terminate()
@@ -140,4 +223,4 @@ def main(bundle):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+    main(*map(Path, sys.argv[1:]))

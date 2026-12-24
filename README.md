@@ -1,23 +1,32 @@
 # Capacities for Wormation
 
-**Capacities Read** finds objects, tags and collections and exports Markdown.
-**Capacities Write** creates and edits objects, blocks, web links and daily notes.
-Both nodes appear under **Integrations**.
+The **Capacities** node finds, reads and edits objects, blocks, daily notes and
+web links in a [Capacities](https://capacities.io) space. Choose a **Resource**,
+then search its actions under **Operation**. The node appears under **Integrations**.
+
+| Resource | Read | Write |
+|---|---|---|
+| Space | Get Space, Get Structures, Browse by Name or ID | |
+| Objects | Search, Get, Get as Markdown, List by Structure, Tag, Collection or Time, List Backlinks | Create from Markdown, Create with Properties, Update, Update Properties from Markdown, Delete |
+| Blocks | | Append to Object, Replace, Delete with Children |
+| Daily notes | | Append to Daily Note |
+| Web links | | Save Web Link |
+
+Version 2.0.0 replaces the **Capacities Read** and **Capacities Write** nodes.
+See [Upgrading](#upgrading) before you change existing flows.
 
 ## Install a local build
 
-Use Wormation server and workers **0.29.0+** with protocol 0.3.0 active.
-If **Linked directories** reports `protocol 0.3.0 requires an installed package`,
-the host requires a versioned tenant installation for this protocol.
+Use Wormation server, workers and Admin UI **0.53.0 or later** with protocol
+0.3.0 active. Older versions reject the package.
 
 1. In **Admin settings → Plugins**, click **Upload package**. Select
-   `capacities-1.0.0.wormation-plugin`. To build it locally, use the commands below.
+   `capacities-2.0.0.wormation-plugin`. To build it locally, use the commands below.
 2. In the **Enable** dialog, approve `api.capacities.io` and the **Capacities**
    credential type. To keep using a compatible account, select it under
    **Reuse existing credentials**. Click **Enable**. You can reopen this dialog
    under **Installed → Manage capabilities**.
-3. Reload the editor. Existing nodes stay on their original version. Switch
-   the node in a draft to the new version and test before publishing.
+3. Reload the editor. Existing 1.0.0 nodes stay on their version.
 
 ## Connect and browse
 
@@ -25,8 +34,8 @@ the host requires a versioned tenant installation for this protocol.
    Choose the account on each node. The worker supplies the bearer token. Use read-only access
    for discovery and a space-scoped write account only where needed.
 2. Import [browse.json](browse.json) and select the account, or add a
-   **Capacities Read** node after Start. In the **Operation** dropdown,
-   select **Browse by Name or ID**. A second dropdown named **Browse**
+   **Capacities** node after Start. Leave **Resource** on **Space** and set
+   **Operation** to **Browse by Name or ID**. A dropdown named **Browse**
    appears. Choose what to look up and run the node with one item (`{}`).
    The sample starts with **Object types (structures)**.
 3. Inspect `options` in the output. Each entry has `title` and `id`.
@@ -36,12 +45,12 @@ the host requires a versioned tenant installation for this protocol.
    page. Prefer stable IDs for scheduled writes.
 
 **Finding a collection ID:** Keep your **List by Collection** node as
-configured. In a separate **Capacities Read** node with the same account,
-set **Operation** to **Browse by Name or ID** and **Browse** to
-**Collections**. Leave **Find by name** blank to list all collections.
-Click **Test this node**. If it is disabled because there is no recorded
-input, use **Load input** first. Copy the `id` next to the desired `title`
-in `options` into **Collection ID** on the original node.
+configured. In a separate **Capacities** node with the same account, set
+**Resource** to **Space**, **Operation** to **Browse by Name or ID** and
+**Browse** to **Collections**. Leave **Find by name** blank to list all
+collections. Click **Test this node**. If it is disabled because there is no
+recorded input, use **Load input** first. Copy the `id` next to the desired
+`title` in `options` into **Collection ID** on the original node.
 
 | Browse | Find by name | What comes back |
 |---|---|---|
@@ -57,17 +66,17 @@ forms support fixed choices; account-specific options load when you run
 the node. Opening a form doesn't contact Capacities.
 
 **Example:** Browse → Objects → search for `Project Alpha` → select
-`Project Alpha`. Connect another Capacities Read node, choose **Get Object
-as Markdown** and set **Object ID** to `{{ $json.id }}`. The next step can
-use `{{ $json.markdown }}`. To append to the same object, choose **Append
-Content to Object** instead and enter the space UUID from **Get Space**.
+`Project Alpha`. Connect another Capacities node, choose **Objects → Get as
+Markdown** and set **Object ID** to `{{ $json.id }}`. The next step can use
+`{{ $json.markdown }}`. To append to the same object, choose **Blocks → Append
+to Object** instead and enter the space UUID from **Space → Get Space**.
 
 ## Read API data
 
-- **Get Space** returns the token's space. **Get Space Structures** includes
-  full property definitions and collections. **Get Object** returns typed
+- **Get Space** returns the token's space. **Get Structures** includes
+  full property definitions and collections. **Objects → Get** returns typed
   properties, content and available file metadata.
-- **Search Objects** returns one item per match in relevance order. Supply
+- **Objects → Search** returns one item per match in relevance order. Supply
   1–512 characters, optionally 1–25 structure IDs such as `["RootPage"]`,
   and a limit of 1–50 (default 20).
 - **List by Structure**, **List by Tag**, **List by Collection**, **List
@@ -77,7 +86,7 @@ Content to Object** instead and enter the space UUID from **Get Space**.
   `2026-01-01T00:00:00Z`.
 
 For all six operations, two entries in `results` produce two Wormation items.
-Connect **Get Object as Markdown** directly and use `{{ $json.id }}` for
+Connect **Get as Markdown** directly and use `{{ $json.id }}` for
 **Object ID**. An empty `results` array produces zero items, so the next
 node skips that input. Order and duplicate matches are preserved.
 
@@ -94,22 +103,22 @@ empty pages. This makes `{{ $json.results }}` available, along with
 
 ## Write to the selected space
 
-Enter the space UUID once per write node. A mismatch stops the entire batch.
+Writes show a required **Space ID**. Enter the space UUID once per node. A mismatch stops the entire batch.
 Each successful write emits one `main` item in input order.
 
 | Operation | Receipt | Downstream expression |
 | --- | --- | --- |
 | Append to Daily Note | `{"spaceId":"<space UUID>","status":"accepted"}` | `{{ $json.status }}` returns `accepted`, including after HTTP 204 |
-| Create Object from Markdown or Save Web Link | `{"spaceId":"<space UUID>","id":"<object UUID>"}` | `{{ $json.id }}` returns the created object's UUID |
-| Delete Object | `{spaceId, id, status}` | `{{ $json.status }}` is `trashed` or `deleted` |
-| Other edits, including Delete Block and Children | Updated object | `{{ $json.id }}` identifies the object |
+| Create from Markdown or Save Web Link | `{"spaceId":"<space UUID>","id":"<object UUID>"}` | `{{ $json.id }}` returns the created object's UUID |
+| Objects → Delete | `{spaceId, id, status}` | `{{ $json.status }}` is `trashed` or `deleted` |
+| Other edits, including Delete with Children | Updated object | `{{ $json.id }}` identifies the object |
 
 - **Append to Daily Note** defaults to today and input `markdown`. Optional
   date `YYYY-MM-DD` uses UTC midnight. You can omit the timestamp heading.
-  Use `RootPage` or a supported structure ID for **Create Object from Markdown**.
+  Use `RootPage` or a supported structure ID for **Create from Markdown**.
   **Save Web Link** uses `{{ $json.url }}` and optional title, description
   and notes. URLs must use HTTP(S), contain no credentials and fit in 8 KiB.
-- **Create Structured Object** and **Update Object** accept JSON. Obtain
+- **Create with Properties** and **Update** accept JSON. Obtain
   property IDs with Browse. For example, put the following in **Properties**:
 
   ```json
@@ -120,17 +129,17 @@ Each successful write emits one `main` item in input order.
   collection. **Update Properties from Markdown** uses YAML frontmatter
   between `---` lines. Capacities ignores the body and only updates title
   and tags on whiteboards.
-- **Append Content to Object** takes Markdown or blocks. In Blocks mode,
+- **Append to Object** takes Markdown or blocks. In Blocks mode,
   enter an array such as `[{"type":"HorizontalLineBlock"}]`. Omit new block
   IDs. Start and End allow a parent; After a block requires a sibling ID.
   Whiteboards create one card and disallow parent, property and sibling
   placement. For link notes and **Block properties**, use a property map
-  such as `{"media_notes":[{"type":"HorizontalLineBlock"}]}`. **Replace
-  Block** accepts one block object.
-- **Delete Object** requires confirmation and defaults to trash. Permanent
-  deletion requires a second confirmation. **Delete Block and Children**
-  requires its own confirmation and removes descendants. These controls
-  apply to every input item. Check IDs and item counts before testing.
+  such as `{"media_notes":[{"type":"HorizontalLineBlock"}]}`. **Blocks →
+  Replace** accepts one block object.
+- **Objects → Delete** requires confirmation and defaults to trash. Permanent
+  deletion requires a second confirmation. **Delete with Children** requires
+  its own confirmation and removes descendants. Changing the operation in the
+  editor clears these switches. They apply to every input item. Check IDs and item counts before testing.
 
 ## Limits and retries
 
@@ -154,20 +163,57 @@ result ID. Earlier writes may already have succeeded.
 
 ## Upgrading
 
-**From 0.1.x to 1.0.0:** The operation is now fixed at design time. Replace
-`$expressions.operation` with a Switch and separate nodes for each operation.
-The three original operation names and receipts remain available. The API
-origin is fixed. Existing `baseUrl` values must match it. Use strings for
-Markdown and keys. Approve credential reuse for the new installation or
-select a new account. Upgrade a draft first and verify downstream mappings
-and item counts. Keep previous versions and their grants for pinned flows
-and queued runs. Restore the earlier revision to roll back without replay.
-The native replacement catalog still targets 0.1.0.
+### From 1.0.0 to 2.0.0
 
-**Local preview users:** The early 1.0.0 test build returned whole pages.
-Use **Keep full results page** for workflows that still expect `results`.
-Check the installed component digest before testing. If your tenant already
-has a different 1.0.0 build, use a fresh test tenant to avoid a version conflict.
+One **Capacities** node (`capacities.api`) replaces **Capacities Read**
+(`capacities.read`) and **Capacities Write** (`capacities.write`). Saved nodes
+keep running on 1.0.0 while that version and its grants stay enabled. The editor
+offers no upgrade for them, because the node type changed. Replace them by hand:
+
+1. Install 2.0.0 beside 1.0.0. Approve the host and credential type, and select
+   your account under **Reuse existing credentials**.
+2. In a draft, note the settings of the old node. Right-click it, choose
+   **Replace node…** and select **Capacities**. The node ID and connections stay.
+   Settings, credential, name and pinned output are reset. **Replace node…**
+   needs Wormation 0.61.0. On older versions, add a node and reconnect it.
+3. Select the account, the resource from the table below and the operation.
+   Enter the other settings again. Their names and values have not changed.
+4. Confirm deletions again. Test reads first, then publish.
+
+| Old node | Stored `operation` | New `resource` |
+|---|---|---|
+| Read | `getSpace` (old default), `getStructures`, `browse` | `space` |
+| Read | `searchObjects`, `getObject`, `getMarkdown`, `listByStructure`, `listByTag`, `listByCollection`, `listByTime`, `listBacklinks` | `objects` |
+| Write | `createObject`, `createStructuredObject`, `updateObject`, `updateFromMarkdown`, `deleteObject` | `objects` |
+| Write | `appendBlocks`, `updateBlock`, `deleteBlock` | `blocks` |
+| Write | `appendDailyNote` (old default) | `dailyNotes` |
+| Write | `saveWebLink` | `webLinks` |
+
+For MCP or imported flows, set both values and keep the other settings:
+
+```json
+{"resource":"dailyNotes","operation":"appendDailyNote","spaceId":"<space UUID>","markdown":"{{ $json.markdown }}"}
+```
+
+A write node without a stored operation appended to the daily note. In 2.0.0 a
+missing resource and operation mean **Get Space**, so always set both. Requests,
+receipts and items have not changed.
+
+To roll back, restore and publish the previous flow version. Check the space
+before repeating a write with an unknown result. Disable 1.0.0 only when no
+draft, published version or queued run uses it.
+
+For read-only flows, use a token without write access. The node offers all
+operations and Capacities enforces the token's scopes.
+
+### From 0.1.x
+
+Follow the steps above. Replace `$expressions.operation` with a Switch and
+separate nodes for each operation. Remove `baseUrl`; the API origin is fixed. Use strings
+for Markdown and keys. The native replacement catalog in Wormation still
+targets 0.1.0.
+
+## API coverage
 
 The package covers 20 Capacities API 1.0.0 operations. Media uploads need
 numbered raw binary parts that the current host upload interface cannot send.
@@ -177,7 +223,7 @@ inventory test. The component builds without it.
 ## Local checks
 
 Install Rust's `wasm32-unknown-unknown` target, `wasm-tools` and Python 3.11+.
-The plugin pins Rust SDK `=0.3.0` with `guest-v3` and `forms`. Run:
+The plugin pins Rust SDK `=0.5.0` with `guest-v3` and `forms`. Run:
 
 ```sh
 cargo fmt --check
@@ -188,42 +234,42 @@ wasm-tools component wit plugin.wasm
 export WORMATION_SERVER="$PWD/../../wormation/target/debug/wormation-server"
 python3 check.py
 "$WORMATION_SERVER" plugin pack --manifest manifest.toml --component plugin.wasm \
-  --output capacities-1.0.0.wormation-plugin
+  --output capacities-2.0.0.wormation-plugin
 ```
 
 Expect `wormation:node/node@0.3.0` as the export. Use a fresh output path
-for each pack. The offline CLI check exercises empty and oversized batches
-without an account or a write.
+for each pack. The offline CLI check exercises empty and oversized batches and
+invalid operation pairs without an account or a write.
 
-For native parity, build the debug server and run
+For the installed checks, build the debug server and run
 `python3 crates/plugin-host/fixtures/mock_worker.py` in the Wormation checkout.
-From this directory run the following with the freshly packed candidate
-and the [published 0.1.1 bundle](https://github.com/wormation/plugin-capacities/releases/tag/v0.1.1):
+From this directory run the following with the freshly packed candidate and the
+[published 1.0.0 bundle](https://github.com/wormation/plugin-capacities/releases/tag/v1.0.0):
 
 ```sh
-python3 -B parity.py --bundle capacities-1.0.0.wormation-plugin \
-  --previous-bundle capacities-0.1.1-published.wormation-plugin --export-smoke smoke.json
-python3 -B parity.py --bundle capacities-1.0.0.wormation-plugin
-uv run --no-project --with playwright python -B editor_check.py capacities-1.0.0.wormation-plugin
+new=capacities-2.0.0.wormation-plugin
+old=capacities-1.0.0.wormation-plugin
+python3 -B parity.py --bundle $new --previous-bundle $old
+uv run --no-project --with playwright python -B editor_check.py $new
+uv run --no-project --with playwright python -B editor_check.py $new $old
 ```
 
-The fixture uses a disposable PostgreSQL container, test credentials and
-a worker that redirects requests to loopback. It imports the draft, binds
-an account, saves and reopens it, then checks routes, browsing, MCP and
-credential revocation. `--previous-bundle` also exercises reuse, upgrade
-and rollback. `--export-smoke` regenerates both `smoke.json` and `browse.json`
-beside each other. Repeat against the CI artifact if its component digest
-differs. The optional editor check requires Playwright Chromium and installed
-Admin UI dependencies. It runs Vite on a temporary loopback port.
+`parity.py` uses disposable PostgreSQL containers, test credentials and a worker
+that redirects requests to loopback. Each part has its own tenant. To save time,
+run the parts in separate processes with `--part api`, `--part operations`,
+`--part failures` and `--part migrate`. They cover the example flows, all routes,
+MCP and rejected settings, compare every operation with 1.0.0, and check
+credential reuse, node replacement and rollback. The editor check requires
+Playwright Chromium and installed Admin UI dependencies. With both bundles it
+checks **Replace node…** instead of the form.
 
-For the original native replacement checks, use the matching core catalog:
+After changing the component or manifest, regenerate `smoke.json` and
+`browse.json` with `--part api --export-smoke smoke.json`. Repeat the checks
+against the CI artifact if its component digest differs. Add `--marketplace`
+to `--part api` to check a published bundle's GitHub provenance and digest.
 
-```sh
-python3 -B parity.py --bundle PATH_TO_RELEASED_0.1.0 --migration
-```
-
-This tests editor and MCP migration, export, reimport and rollback. Add
-`--marketplace` to check a published bundle's GitHub provenance and digest.
+`fixtures/forms-1.0.0.json` holds the two released forms. A native test uses it
+to check that no operation, field name, default or option value has changed.
 
 The exported `smoke.json` pins the candidate component and credential type. Import it only
 after enabling the matching package. Select a test account, replace the

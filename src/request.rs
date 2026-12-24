@@ -25,7 +25,7 @@ fn request(op: &Operation) -> HttpRequest {
 }
 
 pub fn lookup() -> HttpRequest {
-    request(&fields::READS[0])
+    request(fields::find("getSpace").expect("space lookup in catalog"))
 }
 
 fn flag(config: &Value, name: &str) -> Result<bool, String> {
@@ -56,12 +56,7 @@ fn number(c: &Value, name: &str, default: u64, max: u64) -> Result<u64, String> 
 }
 
 pub fn validate(c: &Value, op: &Operation) -> Result<Option<Uuid>, String> {
-    if let Some(base) = c.get("baseUrl")
-        && base.as_str().map(|s| s.trim_end_matches('/')) != Some(BASE)
-    {
-        return Err(format!("Use {BASE}"));
-    }
-    if op.method == "GET" || matches!(op.name, "searchObjects" | "browse") {
+    if !op.write {
         if op.has_results() {
             flag(c, "keepPage")?;
         }
@@ -449,7 +444,7 @@ pub fn prepare(
             String::new()
         };
         let (route, config) = browser.query(&cursor)?;
-        let route = fields::operation(READ, &json!({"operation":route}))?;
+        let route = fields::find(route).ok_or("Invalid Capacities route")?;
         let mut prepared = build(
             route,
             Inputs {
@@ -500,7 +495,7 @@ fn build(op: &Operation, inputs: Inputs<'_>) -> Result<Prepared, String> {
             req.body = Some(body);
         }
     }
-    if op.method == "POST" && op.name != "searchObjects" {
+    if op.write && op.method == "POST" {
         let key = inputs.text("retryKey")?;
         if key.len() > 255 || !key.bytes().all(|b| b.is_ascii_graphic()) {
             return Err("use at most 255 visible ASCII characters for the idempotency key".into());

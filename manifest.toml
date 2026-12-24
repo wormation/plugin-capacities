@@ -1,17 +1,13 @@
 id = "capacities"
-version = "1.0.0"
-kinds = ["capacities.write", "capacities.read"]
+version = "2.0.0"
+kinds = ["capacities.api"]
 hosts = ["api.capacities.io"]
 icon = "notebook-pen"
 protocol = "0.3.0"
 
-[execution."capacities.write"]
+[execution."capacities.api"]
 automatic_retry = false
-requires = ["expressions", "batch", "http"]
-
-[execution."capacities.read"]
-automatic_retry = false
-requires = ["expressions", "batch", "http"]
+requires = ["expressions", "batch", "http", "dependent-choices"]
 
 [[credential_types]]
 id = "account"
@@ -23,5 +19,5 @@ auth = { kind = "bearer", token = "token" }
 
 [[credential_bindings]]
 type = "account"
-kinds = ["capacities.write", "capacities.read"]
+kinds = ["capacities.api"]
 required = true

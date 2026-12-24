@@ -1,137 +1,119 @@
 use super::*;
-use wormation_plugin_sdk::forms::{Field, option};
+use wormation_plugin_sdk::forms::{Field, dependent_option, option};
 
 pub struct Operation {
+    pub resource: &'static str,
     pub name: &'static str,
-    pub label: &'static str,
+    label: &'static str,
+    aliases: &'static [&'static str],
     pub method: &'static str,
     pub path: &'static str,
+    pub write: bool,
 }
 
 impl Operation {
     pub fn has_results(&self) -> bool {
         self.name == "searchObjects" || self.name.starts_with("list")
     }
-}
 
-const fn op(
-    name: &'static str,
-    label: &'static str,
-    method: &'static str,
-    path: &'static str,
-) -> Operation {
-    Operation {
-        name,
-        label,
-        method,
-        path,
+    pub fn title(&self) -> String {
+        let resource = RESOURCES.iter().find(|(id, _)| *id == self.resource);
+        format!(
+            "{}: {}",
+            resource.map_or("", |(_, label)| label),
+            self.label
+        )
     }
 }
 
-pub const READS: &[Operation] = &[
-    op("getSpace", "Get Space", "GET", "/space"),
-    op("browse", "Browse by Name or ID", "", ""),
-    op(
-        "getStructures",
-        "Get Space Structures",
-        "GET",
-        "/space/structures",
-    ),
-    op("getObject", "Get Object", "GET", "/object"),
-    op(
-        "getMarkdown",
-        "Get Object as Markdown",
-        "GET",
-        "/object/markdown",
-    ),
-    op("searchObjects", "Search Objects", "POST", "/objects/search"),
-    op(
-        "listByStructure",
-        "List by Structure",
-        "GET",
-        "/objects/structure",
-    ),
-    op("listByTag", "List by Tag", "GET", "/objects/tag"),
-    op(
-        "listByCollection",
-        "List by Collection",
-        "GET",
-        "/objects/collection",
-    ),
-    op(
-        "listBacklinks",
-        "List Backlinks",
-        "GET",
-        "/objects/backlinks",
-    ),
-    op("listByTime", "List by Time", "GET", "/objects/time"),
+pub const RESOURCES: &[(&str, &str)] = &[
+    ("space", "Space"),
+    ("objects", "Objects"),
+    ("blocks", "Blocks"),
+    ("dailyNotes", "Daily notes"),
+    ("webLinks", "Web links"),
 ];
 
-pub const WRITES: &[Operation] = &[
-    op(
-        "appendDailyNote",
-        "Append to Daily Note",
-        "POST",
-        "/blocks/daily-note/append",
-    ),
-    op(
-        "createObject",
-        "Create Object from Markdown",
-        "POST",
-        "/object/markdown",
-    ),
-    op("saveWebLink", "Save Web Link", "POST", "/object/url"),
-    op(
-        "createStructuredObject",
-        "Create Structured Object",
-        "POST",
-        "/object",
-    ),
-    op("updateObject", "Update Object", "PATCH", "/object"),
-    op(
-        "updateFromMarkdown",
-        "Update Properties from Markdown",
-        "PATCH",
-        "/object/markdown",
-    ),
-    op(
-        "appendBlocks",
-        "Append Content to Object",
-        "POST",
-        "/blocks/append",
-    ),
-    op("updateBlock", "Replace Block", "PATCH", "/blocks/block"),
-    op("deleteObject", "Delete Object", "DELETE", "/object"),
-    op(
-        "deleteBlock",
-        "Delete Block and Children",
-        "DELETE",
-        "/block",
-    ),
-];
-
-pub fn operation(kind: &str, config: &Value) -> Result<&'static Operation, String> {
-    let ops = match kind {
-        READ => READS,
-        WRITE => WRITES,
-        _ => return Err("Unknown Capacities node".into()),
+// The first resource and its first operation are the defaults. Keep them reads.
+macro_rules! operations {
+    ($($access:ident $resource:ident $name:ident $label:literal $method:literal $path:literal $aliases:expr;)*) => {
+        &[$(Operation {
+            resource: stringify!($resource), name: stringify!($name), label: $label,
+            aliases: &$aliases, method: $method, path: $path,
+            write: operations!(@$access),
+        }),*]
     };
+    (@READ) => { false };
+    (@WRITE) => { true };
+}
+
+pub const OPERATIONS: &[Operation] = operations! {
+    READ space getSpace "Get Space" "GET" "/space" ["space ID"];
+    READ space getStructures "Get Structures" "GET" "/space/structures" ["object types"];
+    READ space browse "Browse by Name or ID" "" "" ["find ID", "lookup"];
+    READ objects searchObjects "Search" "POST" "/objects/search" ["find"];
+    READ objects getObject "Get" "GET" "/object" ["read"];
+    READ objects getMarkdown "Get as Markdown" "GET" "/object/markdown" ["export", "content"];
+    READ objects listByStructure "List by Structure" "GET" "/objects/structure" ["object type"];
+    READ objects listByTag "List by Tag" "GET" "/objects/tag" [];
+    READ objects listByCollection "List by Collection" "GET" "/objects/collection" [];
+    READ objects listByTime "List by Time" "GET" "/objects/time" ["created", "updated", "date"];
+    READ objects listBacklinks "List Backlinks" "GET" "/objects/backlinks" ["references"];
+    WRITE objects createObject "Create from Markdown" "POST" "/object/markdown" ["add", "new page"];
+    WRITE objects createStructuredObject "Create with Properties" "POST" "/object" ["add", "structured"];
+    WRITE objects updateObject "Update" "PATCH" "/object" ["edit", "structured"];
+    WRITE objects updateFromMarkdown "Update Properties from Markdown" "PATCH" "/object/markdown" ["edit", "frontmatter"];
+    WRITE objects deleteObject "Delete" "DELETE" "/object" ["trash", "remove"];
+    WRITE blocks appendBlocks "Append to Object" "POST" "/blocks/append" ["add", "content", "insert"];
+    WRITE blocks updateBlock "Replace" "PATCH" "/blocks/block" ["edit", "update"];
+    WRITE blocks deleteBlock "Delete with Children" "DELETE" "/block" ["remove"];
+    WRITE dailyNotes appendDailyNote "Append to Daily Note" "POST" "/blocks/daily-note/append" ["journal", "add"];
+    WRITE webLinks saveWebLink "Save Web Link" "POST" "/object/url" ["bookmark", "URL"];
+};
+
+pub fn find(name: &str) -> Option<&'static Operation> {
+    OPERATIONS.iter().find(|op| op.name == name)
+}
+
+fn selector<'a>(config: &'a Value, key: &str, default: &'a str) -> Result<&'a str, String> {
+    config.get(key).map_or(Ok(default), |value| {
+        value
+            .as_str()
+            .ok_or_else(|| format!("Select a fixed Capacities {key}"))
+    })
+}
+
+pub fn operation(config: &Value) -> Result<&'static Operation, String> {
     if !config.is_object() || config.get("$expressions").is_some() {
         return Err("Expected resolved node settings and a fixed operation".into());
     }
-    match config.get("operation") {
-        None => Ok(&ops[0]),
-        Some(value) => ops
-            .iter()
-            .find(|op| value == op.name)
-            .ok_or_else(|| "Select a Capacities operation for this node".into()),
-    }
+    let resource = selector(config, "resource", OPERATIONS[0].resource)?;
+    let name = selector(config, "operation", OPERATIONS[0].name)?;
+    find(name)
+        .filter(|op| op.resource == resource)
+        .ok_or_else(|| "Select a Capacities operation that belongs to the resource".into())
 }
 
-fn selector(ops: &[Operation]) -> Value {
-    Field::operation(ops.iter().map(|op| option(op.name, op.label)).collect())
-        .default_value(ops[0].name)
-        .render()
+fn selectors() -> [Value; 2] {
+    let resources = RESOURCES.iter().map(|(id, label)| option(id, label));
+    let operations = OPERATIONS
+        .iter()
+        .map(|op| dependent_option(op.name, op.label, &[op.resource], op.aliases));
+    [
+        Field::resource(resources.collect()).default_value(OPERATIONS[0].resource),
+        Field::operation(operations.collect())
+            .depends_on("resource")
+            .default_value(OPERATIONS[0].name),
+    ]
+    .map(|field| field.required(true).searchable().render())
+}
+
+fn names(filter: impl Fn(&Operation) -> bool) -> Vec<&'static str> {
+    OPERATIONS
+        .iter()
+        .filter(|op| filter(op))
+        .map(|op| op.name)
+        .collect()
 }
 
 fn field(field: Field, ops: &[&str]) -> Value {
@@ -161,13 +143,55 @@ fn switch(name: &str, label: &str, ops: &[&str]) -> Value {
     f
 }
 
+/// The editor clears this switch when the operation changes.
+fn confirmation(name: &str, label: &str, op: &str) -> Value {
+    let mut f = switch(name, label, &[op]);
+    f["confirmationFor"] = json!("operation");
+    f
+}
+
 fn lookup_hint(target: &str) -> String {
     format!(
-        "In a separate Capacities Read node, set Operation to “Browse by Name or ID” and Browse to “{target}”. Run it and copy the ID from options."
+        "In a separate Capacities node, set Resource to “Space”, Operation to “Browse by Name or ID” and Browse to “{target}”. Run it and copy the ID from options."
     )
 }
 
-const OBJECT_HINT: &str = "In Capacities Read, set Operation to “Browse by Name or ID”, choose Objects and search by name. Copy the ID or map {{ $json.id }} after selecting one match.";
+const OBJECT_HINT: &str = "In a separate Capacities node, set Resource to “Space” and Operation to “Browse by Name or ID”, choose Objects and search by name. Copy the ID or map {{ $json.id }} after selecting one match.";
+
+/// Inputs that several resources share.
+fn identifiers() -> [Value; 3] {
+    [
+        field(
+            Field::identifier("spaceId", "Space ID")
+                .runtime_expression(false)
+                .description("Run Space → Get Space in a separate Capacities node to find the UUID for this token."),
+            &names(|op| op.write),
+        ),
+        field(
+            Field::identifier("structureId", "Structure ID")
+                .templates()
+                .placeholder("RootPage")
+                .description(&lookup_hint("Object types (structures)")),
+            &["listByStructure", "createObject", "createStructuredObject"],
+        ),
+        field(
+            Field::identifier("objectId", "Object ID")
+                .templates()
+                .description(OBJECT_HINT),
+            &[
+                "getObject",
+                "getMarkdown",
+                "listBacklinks",
+                "updateObject",
+                "updateFromMarkdown",
+                "appendBlocks",
+                "updateBlock",
+                "deleteObject",
+                "deleteBlock",
+            ],
+        ),
+    ]
+}
 
 fn reads() -> Vec<Value> {
     let pages = [
@@ -178,17 +202,15 @@ fn reads() -> Vec<Value> {
         "listByTime",
     ];
     let browse = |f: Field, targets: &[&str]| field(f.when("browseFor", targets), &["browse"]);
-    let result_ops: Vec<_> = READS
-        .iter()
-        .filter(|op| op.has_results())
-        .map(|op| op.name)
-        .collect();
-    let mut keep_page = switch("keepPage", "Keep full results page", &result_ops);
+    let mut keep_page = switch(
+        "keepPage",
+        "Keep full results page",
+        &names(Operation::has_results),
+    );
     keep_page["description"] = json!(
         "By default each match becomes an item. Enable to keep results together, including empty pages and any pagination fields."
     );
     vec![
-        selector(READS),
         field(
             Field::select(
                 "browseFor",
@@ -231,17 +253,6 @@ fn reads() -> Vec<Value> {
                 .placeholder("Exact name or ID")
                 .description("Run once to see options. Enter one exact name or ID to return just that match as $json.id."),
             &["browse"],
-        ),
-        field(
-            Field::identifier("objectId", "Object ID")
-                .templates()
-                .description(OBJECT_HINT),
-            &["getObject", "getMarkdown", "listBacklinks"],
-        ),
-        field(
-            Field::identifier("structureId", "Structure ID").templates().placeholder("RootPage")
-                .description(&lookup_hint("Object types (structures)")),
-            &["listByStructure"],
         ),
         field(
             Field::identifier("tagId", "Tag ID").templates().description(&lookup_hint("Tags")),
@@ -297,17 +308,13 @@ fn reads() -> Vec<Value> {
 fn writes() -> Vec<Value> {
     let append = ["appendDailyNote", "saveWebLink", "appendBlocks"];
     let structured = ["createStructuredObject", "updateObject"];
-    let posts: Vec<_> = WRITES
-        .iter()
-        .filter(|op| op.method == "POST")
-        .map(|op| op.name)
-        .collect();
     let mut permanent = switch(
         "confirmPermanent",
         "I understand permanent deletion cannot be undone",
         &["deleteObject"],
     );
     permanent["showIf"]["hardDelete"] = json!(["true"]);
+    permanent["confirmationFor"] = json!("hardDelete");
     let mut after = field(
         Field::identifier("afterBlockId", "Insert after block ID").templates(),
         &["appendBlocks"],
@@ -329,31 +336,6 @@ fn writes() -> Vec<Value> {
         .description("Defaults to the input markdown except for links. Ignored in Blocks mode. Property updates only use YAML frontmatter."),
         &["appendDailyNote","createObject","saveWebLink","appendBlocks","updateFromMarkdown"]);
     vec![
-        selector(WRITES),
-        Field::identifier("spaceId", "Space ID")
-            .runtime_expression(false)
-            .description("Use Get Space on Capacities Read to find the UUID for this token.")
-            .render(),
-        field(
-            Field::identifier("structureId", "Structure ID")
-                .templates()
-                .placeholder("RootPage")
-                .description(&lookup_hint("Object types (structures)")),
-            &["createObject", "createStructuredObject"],
-        ),
-        field(
-            Field::identifier("objectId", "Object ID")
-                .templates()
-                .description(OBJECT_HINT),
-            &[
-                "updateObject",
-                "updateFromMarkdown",
-                "appendBlocks",
-                "updateBlock",
-                "deleteObject",
-                "deleteBlock",
-            ],
-        ),
         field(
             Field::identifier("blockId", "Block ID").templates(),
             &["updateBlock", "deleteBlock"],
@@ -440,21 +422,21 @@ fn writes() -> Vec<Value> {
             &["updateBlock"],
             "One writable block object.",
         ),
-        switch(
+        confirmation(
             "confirmDeleteObject",
             "Move the selected objects to trash or delete them permanently",
-            &["deleteObject"],
+            "deleteObject",
         ),
-        switch(
+        confirmation(
             "hardDelete",
             "Permanently delete instead of moving to trash",
-            &["deleteObject"],
+            "deleteObject",
         ),
         permanent,
-        switch(
+        confirmation(
             "confirmDeleteBlock",
             "Delete each selected block and all its children",
-            &["deleteBlock"],
+            "deleteBlock",
         ),
         field(
             Field::text("retryKey", "Idempotency key (optional)")
@@ -462,31 +444,25 @@ fn writes() -> Vec<Value> {
                 .description(
                     "Use a distinct stable key per write. Capacities retains it for 24 hours.",
                 ),
-            &posts,
+            &names(|op| op.write && op.method == "POST"),
         ),
     ]
 }
 
-pub fn descriptors() -> Vec<Descriptor> {
-    [
-        (
-            WRITE,
-            "Capacities Write",
-            "Create or update objects, save links and edit blocks and daily notes.",
-            writes(),
-        ),
-        (
-            READ,
-            "Capacities Read",
-            "Discover a space, search or list objects and read content.",
-            reads(),
-        ),
-    ]
-    .into_iter()
-    .map(|(kind, label, description, fields)| Descriptor {
-        kind: kind.into(),
-        display_name: label.into(),
-        description: description.into(),
+pub fn schema() -> Value {
+    let mut fields = Vec::from(selectors());
+    fields.extend(identifiers());
+    fields.extend(reads());
+    fields.extend(writes());
+    json!({"fields": fields})
+}
+
+pub fn descriptor() -> Descriptor {
+    Descriptor {
+        kind: KIND.into(),
+        display_name: "Capacities".into(),
+        description: "Find, read and edit objects, blocks, daily notes and web links in a space."
+            .into(),
         automatic_retry: false,
         requires: vec![Capability::Expressions, Capability::Batch, Capability::Http],
         category: "Integrations".into(),
@@ -494,7 +470,6 @@ pub fn descriptors() -> Vec<Descriptor> {
         inputs: vec!["main".into()],
         outputs: vec!["main".into()],
         dynamic_outputs: false,
-        config_schema: json!({"fields": fields}).to_string(),
-    })
-    .collect()
+        config_schema: schema().to_string(),
+    }
 }

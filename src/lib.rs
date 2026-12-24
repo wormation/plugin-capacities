@@ -16,8 +16,7 @@ mod response;
 mod tests;
 
 const BASE: &str = "https://api.capacities.io";
-const WRITE: &str = "capacities.write";
-const READ: &str = "capacities.read";
+const KIND: &str = "capacities.api";
 const RESPONSE_LIMIT: usize = 512 * 1024;
 #[derive(Clone, Copy)]
 struct Budget {
@@ -45,7 +44,7 @@ thread_local! {
 struct Capacities;
 impl guest::exports::wormation::node::node::Guest for Capacities {
     fn descriptors() -> Vec<Descriptor> {
-        fields::descriptors()
+        vec![fields::descriptor()]
     }
 
     fn output_ports(_: String, _: String) -> Vec<String> {
@@ -53,6 +52,9 @@ impl guest::exports::wormation::node::node::Guest for Capacities {
     }
 
     fn execute(kind: String, ctx: Context) -> Result<NodeResult, NodeError> {
+        if kind != KIND {
+            return Err(NodeError::Config("Unknown Capacities node".into()));
+        }
         let batch = ctx
             .batch
             .ok_or_else(|| NodeError::Config("Expected batch context".into()))?;
@@ -71,7 +73,6 @@ impl guest::exports::wormation::node::node::Guest for Capacities {
             );
         }
         let window = Window {
-            kind: &kind,
             offset: batch.offset,
             collect: ctx.collect_item_errors,
         };
@@ -93,13 +94,12 @@ impl guest::exports::wormation::node::node::Guest for Capacities {
 }
 guest::export_v3!(Capacities with_types_in guest);
 
-struct Window<'a> {
-    kind: &'a str,
+struct Window {
     offset: u32,
     collect: bool,
 }
 
-impl Window<'_> {
+impl Window {
     fn run(
         &self,
         config: &Value,
@@ -108,7 +108,7 @@ impl Window<'_> {
         render: impl Fn(&str, &Source) -> Result<Value, String>,
         mut send: impl FnMut(HttpRequest) -> Result<HttpResponse, String>,
     ) -> Result<Vec<Outcome>, NodeError> {
-        let op = fields::operation(self.kind, config).map_err(NodeError::Config)?;
+        let op = fields::operation(config).map_err(NodeError::Config)?;
         let space = request::validate(config, op).map_err(NodeError::Config)?;
         if self.offset == 0 {
             budget.set(OUTPUT_LIMIT);
@@ -147,7 +147,7 @@ impl Window<'_> {
                         } else {
                             format!(
                                 "Capacities {} failed; check connection and response size",
-                                op.label
+                                op.title()
                             )
                         }
                     })?;

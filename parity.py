@@ -1,6 +1,14 @@
-"""Compare installed and native writes with an isolated, loopback-only worker."""
+"""Verify the installed plugin with an isolated, loopback-only worker.
+
+Each part uses its own disposable tenant, so parts can run at the same time:
+  api         example flows, all routes, MCP, rejected settings and revocation
+  operations  all operations send the same requests and items as 1.0.0
+  failures    limits, partial failures and lost replies match 1.0.0
+  migrate     credential reuse, replaced 1.0.0 nodes and rollback without replay
+"""
 import argparse
 import base64
+from contextlib import contextmanager
 import hashlib
 import json
 from pathlib import Path
@@ -15,8 +23,37 @@ ORIGIN = "https://api.capacities.io"
 SPACE = "ac7abb59-b1fd-4102-b549-78e5443610ac"
 OBJECT = "7d2e7f8a-4c3b-4e1d-9f0a-123456789abc"
 TOKEN = "fixture-capacities-sentinel"
-PREVIOUS_SHA = "d87b0d4aab3c75ed32b574f273e73e3bc8fe7f4ec3eeff4b94684ae56ab73d95"
-BASELINE_SHA = "e4173fe95f3ef493bb3c5e83f2324205547cc747fb0469b8e8ef7b06aff5dec8"
+BASELINE = "1.0.0"
+BASELINE_SHA = "1946bc96315e38f1d754e5ef4887a7bdddad0b8160505e438fd059a178df52a1"
+BLOCK = '{"type":"HorizontalLineBlock"}'
+# Operation -> resource and settings for one request. Writes also need a space.
+READS = {
+    "getSpace": ("space", {}),
+    "getStructures": ("space", {}),
+    "browse": ("space", {"browseFor": "objects", "searchText": "note", "pick": "Note"}),
+    "searchObjects": ("objects", {"query": "two"}),
+    "getObject": ("objects", {"objectId": "{{ $json.id }}"}),
+    "getMarkdown": ("objects", {"objectId": OBJECT}),
+    "listByStructure": ("objects", {"structureId": "RootPage"}),
+    "listByTag": ("objects", {"tagId": OBJECT}),
+    "listByCollection": ("objects", {"collectionId": OBJECT, "keepPage": True}),
+    "listByTime": ("objects", {"from": "2026-01-01T00:00:00Z", "structureIds": '["RootPage"]'}),
+    "listBacklinks": ("objects", {"objectId": OBJECT, "pageSize": 5}),
+}
+WRITES = {
+    "createObject": ("objects", {"structureId": "RootPage", "markdown": "New"}),
+    "createStructuredObject": ("objects", {"structureId": "RootPage", "properties":
+                               '{"count":{"type":"number","number":{"value":"{{ $json.count }}"}}}'}),
+    "updateObject": ("objects", {"objectId": OBJECT, "collections": "[]"}),
+    "updateFromMarkdown": ("objects", {"objectId": OBJECT, "markdown": "---\ntitle: Note\n---"}),
+    "deleteObject": ("objects", {"objectId": OBJECT, "confirmDeleteObject": True}),
+    "appendBlocks": ("blocks", {"objectId": OBJECT, "markdown": "New note"}),
+    "updateBlock": ("blocks", {"objectId": OBJECT, "blockId": OBJECT, "block": BLOCK}),
+    "deleteBlock": ("blocks", {"objectId": OBJECT, "blockId": OBJECT, "confirmDeleteBlock": True}),
+    "appendDailyNote": ("dailyNotes", {"markdown": "Today", "retryKey": "daily"}),
+    "saveWebLink": ("webLinks", {"url": "https://example.test/", "title": "Example"}),
+}
+RESOURCE = {name: resource for name, (resource, _) in (READS | WRITES).items()}
 MATCHES = [{"id": OBJECT, "title": "Note", "structureId": "RootPage"},
            {"id": "efc97474-d438-47fb-99ab-5ed3a56e2b89", "title": "Another", "structureId": "RootPage"}]
 CANDIDATE = tomllib.loads(Path("manifest.toml").read_text())["version"]
@@ -32,7 +69,7 @@ def smoke(kind, recipe):
             "nodes": [
                 {"id": "start", "type": "trigger.start", "position": {"x": 0, "y": 0}, "config": {}},
                 {"id": "append", "type": kind, "position": {"x": 270, "y": 0},
-                 "config": {"operation": "appendDailyNote", "baseUrl": ORIGIN,
+                 "config": {"resource": "dailyNotes", "operation": "appendDailyNote",
                             "credential": "rustmation:credential:0", "spaceId": SPACE,
                             "markdown": "{{ $json.markdown }}", "retryKey": "{{ $json.key }}"}},
             ],
@@ -51,7 +88,7 @@ def browser_flow(kind, recipe):
                 {"id": "start", "type": "trigger.start", "position": {"x": 0, "y": 0},
                  "config": {}},
                 {"id": "browse", "type": kind, "position": {"x": 270, "y": 0},
-                 "config": {"operation": "browse", "browseFor": "structures",
+                 "config": {"resource": "space", "operation": "browse", "browseFor": "structures",
                             "credential": "rustmation:credential:0"}},
             ],
         },
@@ -67,7 +104,7 @@ def check_browser(call, draft, account):
     config.update(credential=account, browseFor="objects", searchText="note", pick="Note")
     node["configJson"] = json.dumps(config)
     flow["nodes"].append(dict(id="read", type=node["type"], configJson=json.dumps(
-        dict(credential=account, operation="getMarkdown", objectId="{{ $json.id }}"))))
+        dict(credential=account, resource="objects", operation="getMarkdown", objectId="{{ $json.id }}"))))
     flow["nodes"].append(dict(id="mapped", type="core.set", configJson=json.dumps(
         dict(keepOnlySet=True, assignments=[dict(name="content", value="{{ $json.markdown }}")]))))
     flow["edges"].extend([{"from": "browse", "to": "read"}, {"from": "read", "to": "mapped"}])
@@ -80,7 +117,7 @@ def check_browser(call, draft, account):
     print("Imported Browse → Get Object as Markdown via $json.id and $json.markdown")
 
     nodes = {n["id"]: n for n in flow["nodes"]}
-    listing = dict(credential=account, operation="listByStructure", structureId="RootPage", keepPage=True)
+    listing = dict(credential=account, resource="objects", operation="listByStructure", structureId="RootPage", keepPage=True)
     nodes["browse"]["configJson"] = json.dumps(listing)
     nodes["read"]["configJson"] = json.dumps(dict(listing, cursor="{{ $json.nextCursor }}"))
     nodes["mapped"]["configJson"] = json.dumps(dict(keepOnlySet=True, assignments=[
@@ -94,7 +131,8 @@ def check_browser(call, draft, account):
     print("Saved two-page list via $json.nextCursor and $json.results")
 
     nodes = {n["id"]: n for n in flow["nodes"]}
-    nodes["browse"]["configJson"] = json.dumps(dict(credential=account, operation="searchObjects", query="two"))
+    nodes["browse"]["configJson"] = json.dumps(
+        dict(credential=account, resource="objects", operation="searchObjects", query="two"))
     nodes["read"]["configJson"] = json.dumps(dict(keepOnlySet=True, assignments=[
         dict(name="id", value="{{ $json.id }}"), dict(name="title", value="{{ $json.title }}")]))
     nodes["read"]["type"] = "core.set"
@@ -110,17 +148,15 @@ def check_browser(call, draft, account):
 
 
 def install(api, call, bundle, version, marketplace=False):
-    if version == "0.1.0":
-        assert hashlib.sha256(bundle.read_bytes()).hexdigest() == PREVIOUS_SHA
-    elif version == "0.1.1":
+    if version == BASELINE:
         assert hashlib.sha256(bundle.read_bytes()).hexdigest() == BASELINE_SHA
     data = json.loads(bundle.read_bytes())
     component = base64.b64decode(data["component"], validate=True)
     assert data["manifest"]["version"] == version
-    assert data["manifest"]["execution"]["capacities.write"]["automatic_retry"] is False
     plugin = api.install(call, bundle, "wormation/plugin-capacities" if marketplace else None)
     assert plugin["package"] == "capacities" and plugin["version"] == version
-    names = ["write"] if version in ("0.1.0", "0.1.1") else ["write", "read"]
+    names = ["write", "read"] if version == BASELINE else ["api"]
+    assert all(not data["manifest"]["execution"][f"capacities.{name}"]["automatic_retry"] for name in names)
     kinds = {name: f"tenantpkg.capacities.capacities.{name}@{version}:" + hashlib.sha256(component).hexdigest()
              for name in names}
     assert set(plugin["kinds"]) == set(kinds.values())
@@ -134,96 +170,81 @@ def install(api, call, bundle, version, marketplace=False):
     return kinds, recipe, activation
 
 
-def check_draft(call, calls, flow, account, previous):
-    """Rebind the imported smoke, then read the receipts in a downstream node."""
-    write = next(n for n in flow["nodes"] if n["id"] == "append")
-    config = json.loads(write["configJson"])
-    assert config["operation"] == "appendDailyNote" and config["retryKey"] == "{{ $json.key }}"
-    flow["nodes"].append(dict(id="out", type="core.set"))
-    flow["edges"].append({"from": "append", "to": "out"})
+def provider(calls, state):
+    """Answer like Capacities. state["mode"] selects a failure for writes."""
+    def respond(method, path, headers, raw):
+        assert headers["x-fixture-origin"] == ORIGIN
+        assert headers["Authorization"] == "Bearer " + TOKEN
+        assert headers["X-Capacities-Api-Version"] == "1.0.0"
+        calls.append((method, path, headers.get("Idempotency-Key"), json.loads(raw) if raw else None))
+        mode, route = state["mode"], urlsplit(path).path
+        if route == "/space":
+            if mode == "oversize":
+                return 200, b"x" * 524289
+            return 200, {"id": OBJECT if mode == "wrong" else SPACE, "title": "Test"}
+        if mode == "lost":
+            return None, None
+        if mode == "rate":
+            return 429, {"message": TOKEN}
+        if mode == "missing":
+            return 201, {"properties": {"echo": TOKEN}}
+        if route == "/space/structures":
+            return 200, {"structures": [{"id": "RootPage", "title": "Page",
+                         "pluralName": "Pages", "labelColor": "blue",
+                         "propertyDefinitions": [{"id": "title", "name": "Title", "type": "title", "writable": True}],
+                         "collections": [{"id": OBJECT, "title": "Test"}]}]}
+        if route.startswith("/objects/"):
+            params = parse_qs(urlsplit(path).query)
+            if method == "POST" and calls[-1][3].get("query") == "two":
+                return 200, {"results": MATCHES}
+            tags = (route == "/objects/structure" and params.get("id") == ["RootTag"]) or (
+                method == "POST" and calls[-1][3].get("structureIds") == ["RootTag"])
+            page = {"results": [{"id": OBJECT, "title": "Note", "structureId": "RootTag" if tags else "RootPage"}]}
+            if method == "GET":
+                more = "cursor" not in params
+                if not more:
+                    assert params["cursor"] == [OBJECT]
+                    page["results"] = []
+                page.update(hasMore=more, nextCursor=OBJECT if more else None)
+            return 200, page
+        if route == "/blocks/daily-note/append":
+            return 204, b""
+        if method == "DELETE" and route == "/object":
+            return 200, b""
+        if method == "GET" and route == "/object/markdown":
+            return 200, {"id": OBJECT, "structureId": "RootPage", "markdown": "# Note"}
+        return 200, {"id": OBJECT, "structureId": "RootPage", "collections": [], "properties": {}}
+    return respond
 
-    def run(selected, operation, count):
-        nonlocal flow
-        kind, credential = selected
-        field, value = ("status", "accepted") if operation == "appendDailyNote" else ("id", OBJECT)
-        settings = dict(config, operation=operation, credential=credential)
-        if operation == "createObject":
-            settings["structureId"] = "RootPage"
-        step = next(n for n in flow["nodes"] if n["id"] == "append")
-        step.update(type=kind, configJson=json.dumps(settings))
-        downstream = next(n for n in flow["nodes"] if n["id"] == "out")
-        downstream["configJson"] = json.dumps(dict(keepOnlySet=True, assignments=[
-            dict(name="space", value="{{ $json.spaceId }}"),
-            dict(name="receipt", value="{{ $json." + field + " }}")]))
+
+def create_account(call, recipe):
+    saved = call("CredentialService/CreateCredential", name="Fixture space", type=recipe,
+                 fields={"token": TOKEN})["credential"]
+    assert TOKEN not in json.dumps(saved)
+    return saved["id"]
+
+
+def check_routes(api, call, calls, kind, credential):
+    def run(operation, method, path, **settings):
         calls.clear()
-        saved = call("FlowService/SaveFlow", flow=flow, expectedDraftVersion=flow["draftVersion"])["flow"]
-        flow = call("FlowService/GetFlow", id=flow["id"])["flow"]
-        assert flow["nodes"] == saved["nodes"] and not calls
-        step = next(n for n in flow["nodes"] if n["id"] == "append")
-        assert step["type"] == kind and json.loads(step["configJson"]) == settings
-        prefix = "previous" if selected == previous else "candidate"
-        items = [dict(key=f"{prefix}-{operation}-{i}", markdown=f"Note {i}",
-                      url=f"https://example.test/{i}") for i in range(count)]
-        run_id = call("RunService/StartRun", flowId=flow["id"], draft=flow,
-                      inputJson=json.dumps(items))["runId"]
-        call("RunService/WatchRun", runId=run_id)
-        result = call("RunService/GetNodeData", runId=run_id, nodeId="out", side="DATA_SIDE_OUTPUT")
-        assert result["status"] == "succeeded" and TOKEN not in json.dumps(result)
-        assert json.loads(result["itemsJson"]) == [{"space": SPACE, "receipt": value}] * count
-        assert calls[0] == ("GET", "/space", None, None)
-        assert [(method, key) for method, _, key, _ in calls[1:]] == [("POST", i["key"]) for i in items]
-        print(operation, count, f"downstream $json.{field} receipts")
-
-    if previous:
-        run(previous, "appendDailyNote", 1)
-        version = flow["draftVersion"]
-        original = flow["nodes"]
-        call("VersionService/PublishFlow", flowId=flow["id"], expectedDraftVersion=version,
-             expectedPublishedVersion=flow.get("publishedVersion", "0"))
-        flow = call("FlowService/GetFlow", id=flow["id"])["flow"]
-        assert len(calls) == 2
-    run(account, "appendDailyNote", 16)
-    run(account, "createObject", 1)
-    run(account, "saveWebLink", 1)
-    if previous:
-        assert flow["publishedVersion"] == version
-        calls.clear()
-        restored = call("VersionService/RestoreVersion", flowId=flow["id"], version=version,
-                        expectedDraftVersion=flow["draftVersion"])["flow"]
-        assert restored["nodes"] == original and not calls
-        print(previous[0].split("@")[1].split(":")[0], "→", CANDIDATE, "draft upgrade and rollback without replay passed")
-
-
-def check_routes(api, call, calls, kinds, credential, activation):
-    import forms
-    token = call("AuthService/IssueApiToken", name="Capacities forms",
-                 scopes=["flows:read", "credentials:read"])["token"]
-    listed = {t["type"]: t for t in call("FlowService/ListNodeTypes")["types"]}
-    for kind in kinds.values():
-        desc = forms.describe(call, token, kind)
-        assert desc["configSchema"] == json.loads(listed[kind]["configSchemaJson"])
-        assert desc["credentials"] == listed[kind]["credentials"]
-        assert TOKEN not in json.dumps(desc)
-    print("Both installed descriptors match MCP")
-
-    def run(node, operation, method, path, **settings):
-        calls.clear()
-        config = dict(operation=operation, credential=credential, **settings)
-        if node == "write":
+        resource, _ = (READS | WRITES)[operation]
+        config = dict(resource=resource, operation=operation, credential=credential, **settings)
+        write = operation in WRITES
+        if write:
             config["spaceId"] = SPACE
-        out = api.run(call, kinds[node], config, [{"id": OBJECT, "count": 0}])
+        out = api.run(call, kind, config, [{"id": OBJECT, "count": 0}])
         assert TOKEN not in json.dumps(out)
         assert out["status"] == "succeeded", (operation, out.get("error"))
-        assert len(calls) == (2 if node == "write" else 1)
+        assert len(calls) == (2 if write else 1)
         assert calls[-1][0] == method and urlsplit(calls[-1][1]).path == path, calls
         assert (calls[-1][3] is not None) == (method in ("POST", "PATCH"))
-        if node == "write":
+        if write:
             assert calls[0] == ("GET", "/space", None, None)
         row, = json.loads(out["itemsJson"])
         return row
 
     def read(operation, path, method="GET", **settings):
-        return run("read", operation, method, path, **settings)
+        return run(operation, method, path, **settings)
 
     assert read("getSpace", "/space")["id"] == SPACE
     assert read("getStructures", "/space/structures")["structures"][0]["id"] == "RootPage"
@@ -255,219 +276,263 @@ def check_routes(api, call, calls, kinds, credential, activation):
     assert read("browse", "/objects/structure", browseFor="objects", browseStructure="RootPage")["options"][0]["id"] == OBJECT
     assert read("browse", "/objects/search", "POST", browseFor="tags", searchText="note")["options"]
     assert calls[-1][3]["structureIds"] == ["RootTag"]
-    obj = {"objectId": OBJECT}
-    block = '{"type":"HorizontalLineBlock"}'
-    assert run("write", "createStructuredObject", "POST", "/object", structureId="RootPage",
-               properties='{"count":{"type":"number","number":{"value":"{{ $json.count }}"}}}')["id"] == OBJECT
-    assert calls[-1][3]["properties"]["count"]["number"]["value"] == 0
-    for op, method, path, extra in [
-        ("updateObject", "PATCH", "/object", dict(collections="[]")),
-        ("updateFromMarkdown", "PATCH", "/object/markdown", dict(markdown="---\ntitle: Note\n---")),
-        ("appendBlocks", "POST", "/blocks/append", dict(markdown="New note")),
-        ("updateBlock", "PATCH", "/blocks/block", dict(block=block, blockId=OBJECT)),
-        ("deleteBlock", "DELETE", "/block", dict(blockId=OBJECT, confirmDeleteBlock=True)),
-        ("deleteObject", "DELETE", "/object", dict(confirmDeleteObject=True)),
+    for op, method, path in [
+        ("createStructuredObject", "POST", "/object"),
+        ("createObject", "POST", "/object/markdown"),
+        ("saveWebLink", "POST", "/object/url"),
+        ("updateObject", "PATCH", "/object"),
+        ("updateFromMarkdown", "PATCH", "/object/markdown"),
+        ("appendBlocks", "POST", "/blocks/append"),
+        ("updateBlock", "PATCH", "/blocks/block"),
+        ("deleteBlock", "DELETE", "/block"),
+        ("deleteObject", "DELETE", "/object"),
     ]:
-        assert run("write", op, method, path, **obj, **extra)["id"] == OBJECT
+        assert run(op, method, path, **WRITES[op][1])["id"] == OBJECT
+        if op == "createStructuredObject":
+            assert calls[-1][3]["properties"]["count"]["number"]["value"] == 0
     assert "hardDelete" not in calls[-1][1]
-    print("All routes and five Browse targets passed with one request per item")
+    assert run("appendDailyNote", "POST", "/blocks/daily-note/append", markdown="Hi")["status"] == "accepted"
+    print("All 20 routes and five Browse targets passed with one request per item")
+
+
+def check_rejections(api, call, calls, kind, credential, activation):
+    """Direct API submissions bypass the editor. None may reach Capacities."""
+    append = dict(resource="dailyNotes", operation="appendDailyNote", spaceId=SPACE)
     calls.clear()
-    try:
-        api.run(call, kinds["read"], {}, [{}])
-    except RuntimeError as err:
-        assert "credential" in str(err).lower()
-    else:
-        raise AssertionError("Missing credential accepted")
+    for name, config in {
+        "missing credential": {},
+        "mismatched pair": dict(append, resource="blocks", credential=credential),
+        "missing resource": dict(operation="getObject", objectId=OBJECT, credential=credential),
+        "unknown resource": dict(resource="media", credential=credential),
+        "non-string resource": dict(resource=["space"], credential=credential),
+        "selector expression": {"credential": credential, "$expressions": {"operation": "{{ $json.op }}"}},
+        "missing space": dict(resource="dailyNotes", operation="appendDailyNote", credential=credential),
+        "unconfirmed deletion": dict(resource="objects", operation="deleteObject", spaceId=SPACE,
+                                     objectId=OBJECT, credential=credential),
+    }.items():
+        try:
+            result = api.run(call, kind, config, [{"markdown": "Must not run", "op": "getSpace"}])
+        except RuntimeError as err:
+            assert TOKEN not in str(err)
+        else:
+            assert result["status"] == "failed", (name, result)
+        assert not calls, name
+    print("Invalid pairs, selector expressions, missing settings and unconfirmed deletion sent no request")
+
     def revoke():
         call("PluginService/SetPluginActivation", **dict(activation, approvedTypes=[]))
-    result = api.resume_snapshot(call, kinds["write"], dict(credential=credential, spaceId=SPACE),
+    result = api.resume_snapshot(call, kind, dict(append, credential=credential),
                                  [{"markdown": "Must not run"}], before_resume=revoke)
     assert result["status"] == "failed" and not calls
     call("PluginService/SetPluginActivation", **activation)
-    print("Missing credentials and post-admission grant revocation blocked HTTP")
+    print("Post-admission grant revocation blocked HTTP")
 
 
-def compare(api, bundle, output, migration, marketplace, previous_bundle):
-    calls = []
-    mode = "ok"
+def check_discovery(call, kind):
+    import forms
+    token = call("AuthService/IssueApiToken", name="Capacities forms",
+                 scopes=["flows:read", "credentials:read"])["token"]
+    listed, = [t for t in call("FlowService/ListNodeTypes")["types"] if ".capacities." in t["type"]]
+    assert listed["type"] == kind
+    schema = json.loads(listed["configSchemaJson"])
+    choices = next(f for f in schema["fields"] if f["name"] == "operation")["options"]
+    assert {o["value"]: o["parents"] for o in choices} == {k: [v] for k, v in RESOURCE.items()}
+    for resource in dict.fromkeys(RESOURCE.values()):
+        desc = forms.describe(call, token, kind, resource=resource)
+        assert desc["credentials"] == listed["credentials"] and TOKEN not in json.dumps(desc)
+        field = next(f for f in desc["configSchema"]["fields"] if f["name"] == "operation")
+        found = {o["value"] for o in field["options"] if resource in o["parents"]}
+        assert found == {k for k, v in RESOURCE.items() if v == resource}
+    print("One installed node; MCP describes the operations of every resource")
 
-    def respond(method, path, headers, raw):
-        assert headers["x-fixture-origin"] == ORIGIN
-        assert headers["Authorization"] == "Bearer " + TOKEN
-        assert headers["X-Capacities-Api-Version"] == "1.0.0"
-        calls.append((method, path, headers.get("Idempotency-Key"), json.loads(raw) if raw else None))
-        if mode == "routes":
-            route = urlsplit(path).path
-            if route == "/space":
-                return 200, {"id": SPACE, "title": "Test"}
-            if route == "/space/structures":
-                return 200, {"structures": [{"id": "RootPage", "title": "Page",
-                             "pluralName": "Pages", "labelColor": "blue",
-                             "propertyDefinitions": [{"id": "title", "name": "Title", "type": "title", "writable": True}],
-                             "collections": [{"id": OBJECT, "title": "Test"}]}]}
-            if route.startswith("/objects/"):
-                params = parse_qs(urlsplit(path).query)
-                if method == "POST" and calls[-1][3].get("query") == "two":
-                    return 200, {"results": MATCHES}
-                tags = (route == "/objects/structure" and params.get("id") == ["RootTag"]) or (
-                    method == "POST" and calls[-1][3].get("structureIds") == ["RootTag"])
-                page = {"results": [{"id": OBJECT, "title": "Note", "structureId": "RootTag" if tags else "RootPage"}]}
-                if method == "GET":
-                    more = "cursor" not in params
-                    if not more:
-                        assert params["cursor"] == [OBJECT]
-                        page["results"] = []
-                    page.update(hasMore=more, nextCursor=OBJECT if more else None)
-                return 200, page
-            if method == "DELETE" and route == "/object":
-                return 200, b""
-            if method == "GET" and route == "/object/markdown":
-                return 200, {"id": OBJECT, "structureId": "RootPage", "markdown": "# Note"}
-            return 200, {"id": OBJECT, "structureId": "RootPage", "collections": [], "properties": {}}
-        if method == "GET":
-            assert path == "/space"
-            if mode == "oversize":
-                return 200, b"x" * 524289
-            return 200, {"id": OBJECT if mode == "wrong" else SPACE}
-        assert method == "POST"
-        if mode == "lost":
-            return None, None
-        if mode == "rate":
-            return 429, {"message": TOKEN}
-        if mode == "missing":
-            return 201, {"properties": {"echo": TOKEN}}
-        if path == "/blocks/daily-note/append":
-            return 204, b""
-        assert path in ("/object/markdown", "/object/url")
-        return 200, {"id": OBJECT, "properties": {"echo": TOKEN}}
 
-    if migration:
-        with api.tenant(respond) as other:
-            account = other("CredentialService/CreateCredential", name="Native only", type="httpBearer",
-                            fields={"origin": ORIGIN, "token": TOKEN})["credential"]
-            rows = api.native_resume(other, "integration.capacities",
-                                     dict(spaceId=SPACE, credential=account["id"]),
-                                     [{"markdown": "Resume the original item"}])
-            assert rows == [{"spaceId": SPACE, "status": "accepted"}] and len(calls) == 2
-            calls.clear()
-    with api.tenant(respond) as call:
-        previous = None
-        if previous_bundle:
-            old_kinds, old_recipe, _ = install(api, call, previous_bundle, "0.1.1")
-            old = call("CredentialService/CreateCredential", name="Previous Capacities",
-                       type=old_recipe, fields={"token": TOKEN})["credential"]
-            previous = old_kinds["write"], old["id"]
-        kinds, recipe, activation = install(api, call, bundle, "0.1.0" if migration else CANDIDATE, marketplace)
-        kind = kinds["write"]
-        if previous:
-            candidates = call("PluginService/ListPluginCredentials", package="capacities", version=CANDIDATE)
-            match, = [c for c in candidates["candidates"] if c["id"] == previous[1]]
-            assert match["targetType"] == recipe
-            change = dict(id=match["id"], targetType=recipe, revision=match["revision"], grant=True)
-            call("PluginService/SetPluginActivation", **activation, changes=[change])
-        draft = smoke(kind, recipe)
-        if not migration and not output:
+def check_api(api, bundle, output, marketplace, _):
+    calls, state = [], {"mode": "ok"}
+    with api.tenant(provider(calls, state)) as call:
+        kinds, recipe, activation = install(api, call, bundle, CANDIDATE, marketplace)
+        kind = kinds["api"]
+        account = create_account(call, recipe)
+        draft, browser = smoke(kind, recipe), browser_flow(kind, recipe)
+        if not output:
             assert json.loads(Path("smoke.json").read_text()) == draft
+            assert json.loads(Path("browse.json").read_text()) == browser
         flow_id, = call("VersionService/ImportBundle", bundleJson=json.dumps(draft))["flowIds"]
-        imported = call("FlowService/GetFlow", id=flow_id)["flow"]
-        append = next(node for node in imported["nodes"] if node["id"] == "append")
+        flow = call("FlowService/GetFlow", id=flow_id)["flow"]
+        append = next(node for node in flow["nodes"] if node["id"] == "append")
         assert append["type"] == kind and "unresolved credential" in append["configJson"]
-        assert not calls
-        accounts = []
-        for node, credential, fields in [
-            ("integration.capacities", "httpBearer", {"origin": ORIGIN, "token": TOKEN}),
-            (kind, recipe, {"token": TOKEN}),
-        ]:
-            saved = call("CredentialService/CreateCredential", name="Fixture " + node[:10],
-                         type=credential, fields=fields)["credential"]
-            assert TOKEN not in json.dumps(saved)
-            accounts.append((node, saved["id"]))
-        if migration:
-            blocked = call("FlowService/CreateFlow", name="Unapproved endpoint")["flow"]
-            start, = blocked["nodes"]
-            blocked.update(nodes=[start, dict(id="step", type=accounts[0][0],
-                configJson=json.dumps(dict(baseUrl="http://example.test", spaceId=SPACE, credential=accounts[0][1])))],
-                edges=[{"from": start["id"], "to": "step"}])
-            saved = call("FlowService/SaveFlow", flow=blocked, expectedDraftVersion=blocked["draftVersion"])["flow"]
-            selection = dict(flowId=saved["id"], draftVersion=saved["draftVersion"], nodeId="step", credentialId=accounts[1][1])
-            assert call("FlowService/ReviewPluginReplacement", **selection)["blockers"]
-            api.migration(call, accounts, dict(spaceId=SPACE, markdown="{{ $json.markdown }}"), activation)
+        check_discovery(call, kind)
         api.check_second_version(call, bundle, activation, flow_id)
         assert not calls
-        if not migration:
-            check_draft(call, calls, imported, (kind, previous[1]) if previous else accounts[1], previous)
-        item = {"markdown": "# Über Café\n\n- 東京", "url": "https://example.test/guide?q=notes#examples",
-                "key": "k" * 255}
-        window = [dict(key=f"note-{i}", markdown="" if i == 15 else f"Note {i}") for i in range(17)]
-        for mode, extra, items, writes in [
-            ("ok", {"date": "2024-02-29", "retryKey": "{{ $json.key }}"}, [item], 1),
-            ("ok", {"operation": "createObject", "structureId": "RootPage"}, [item], 1),
-            ("ok", {"operation": "saveWebLink"}, [item], 1),
-            ("ok", {"operation": "saveWebLink", "markdown": "An **Überblick**."}, [item], 1),
-            ("ok", {}, [{"markdown": "é" * 100000}], 1),
-            ("mixed", {}, [item, {"markdown": ""}, item], 2),
-            ("mixed", {"retryKey": "{{ $json.key }}"}, window, 16),
-            ("wrong", {}, [item], 0),
-            ("oversize", {}, [item], 0),
-            ("lost", {}, [item, item], 1),
-            ("missing", {"operation": "createObject", "structureId": "RootPage"}, [item, item], 1),
-            ("rate", {}, [item], 1),
-        ]:
-            observations = []
-            for node, account in accounts:
-                calls.clear()
-                config = dict(spaceId=SPACE, baseUrl=ORIGIN, credential=account, **extra)
-                result = api.run(call, node, config, items, collect=mode == "mixed")
-                assert TOKEN not in json.dumps(result)
-                assert len(calls) == writes + 1 and calls[0][0] == "GET", (node, mode, result.get("error"), len(calls))
-                if mode in ("ok", "mixed"):
-                    assert result["status"] == "succeeded", result["status"]
-                    receipt = ({"id": OBJECT} if extra.get("operation") in ("createObject", "saveWebLink")
-                               else {"status": "accepted"})
-                    assert json.loads(result["itemsJson"]) == [dict(spaceId=SPACE, **receipt)] * writes
-                else:
-                    assert result["status"] == "failed", result["status"]
-                observations.append((list(calls), result["status"], json.loads(result.get("itemsJson") or "[]"), result.get("failures")))
-                if mode == "mixed":
-                    index = next(i for i, row in enumerate(items) if not row["markdown"])
-                    failure, = result["failures"]
-                    assert failure["item"] == items[index] and failure["error"].startswith(f"item {index}:")
-                    if "retryKey" in extra:
-                        assert [c[2] for c in calls[1:]] == [row["key"] for row in items if row["markdown"]]
-            assert observations[0] == observations[1], (mode, extra, "different requests or output")
-            print(mode, extra.get("operation", "appendDailyNote"), writes, "writes per implementation")
-        if not migration:
-            mode = "routes"
-            listing = dict(operation="listByStructure", structureId="RootPage", cursor=OBJECT)
-            calls.clear()
-            empty = api.run(call, kinds["read"], dict(listing, credential=accounts[1][1]), [{}])
-            assert empty["status"] == "succeeded" and json.loads(empty["itemsJson"]) == [] and len(calls) == 1
-            page = api.run(call, kinds["read"], dict(listing, credential=accounts[1][1], keepPage=True), [{}])
-            assert json.loads(page["itemsJson"]) == [{"results": [], "hasMore": False, "nextCursor": None}]
-            assert len(calls) == 2 and calls[0] == calls[1]
-            print("Empty results: zero items by default, one page with keepPage")
-            browser = browser_flow(kinds["read"], recipe)
-            if not output:
-                assert json.loads(Path("browse.json").read_text()) == browser
-            check_browser(call, browser, accounts[1][1])
-            check_routes(api, call, calls, kinds, accounts[1][1], activation)
+        append["configJson"] = json.dumps(dict(json.loads(append["configJson"]), credential=account))
+        saved = call("FlowService/SaveFlow", flow=flow, expectedDraftVersion=flow["draftVersion"])["flow"]
+        flow = call("FlowService/GetFlow", id=flow_id)["flow"]
+        assert flow["nodes"] == saved["nodes"] and not calls
+        items = [dict(key=f"note-{i}", markdown=f"Note {i}") for i in range(16)]
+        assert receipts(call, flow, "append", items) == [{"spaceId": SPACE, "status": "accepted"}] * 16
+        assert [c[2] for c in calls] == [None] + [i["key"] for i in items]
+        print("Imported, saved and reopened daily note flow wrote 16 items after one space check")
+        check_browser(call, browser, account)
+        check_routes(api, call, calls, kind, account)
+        check_rejections(api, call, calls, kind, account, activation)
         if output:
             output.write_text(json.dumps(draft, indent=2) + "\n")
             output.with_name("browse.json").write_text(json.dumps(browser, indent=2) + "\n")
         print(kind, "bundle sha256:", hashlib.sha256(bundle.read_bytes()).hexdigest())
 
 
+def receipts(call, flow, node, items, draft=True):
+    request = dict(flowId=flow["id"], inputJson=json.dumps(items))
+    if draft:
+        request["draft"] = flow
+    run_id = call("RunService/StartRun", **request)["runId"]
+    call("RunService/WatchRun", runId=run_id)
+    data = call("RunService/GetNodeData", runId=run_id, nodeId=node, side="DATA_SIDE_OUTPUT")
+    assert data["status"] == "succeeded" and TOKEN not in json.dumps(data), data
+    return json.loads(data["itemsJson"])
+
+
+@contextmanager
+def both_versions(api, bundle, previous):
+    """Run a case on both versions and compare requests, items and failures."""
+    calls, state = [], {"mode": "ok"}
+    with api.tenant(provider(calls, state)) as call:
+        old, recipe, _ = install(api, call, previous, BASELINE)
+        old_account = create_account(call, recipe)
+        new, recipe, _ = install(api, call, bundle, CANDIDATE)
+        account = create_account(call, recipe)
+
+        def both(operation, settings, items, mode="ok"):
+            state["mode"] = mode
+            config = dict(settings, operation=operation)
+            if operation in WRITES:
+                config["spaceId"] = SPACE
+            results = []
+            for kind, extra in [
+                (old["write" if operation in WRITES else "read"], dict(credential=old_account)),
+                (new["api"], dict(credential=account, resource=RESOURCE[operation])),
+            ]:
+                calls.clear()
+                result = api.run(call, kind, dict(config, **extra), items, collect=mode == "mixed")
+                assert TOKEN not in json.dumps(result)
+                results.append((list(calls), result["status"], json.loads(result.get("itemsJson") or "[]"),
+                                result.get("failures")))
+            assert results[0] == results[1], (operation, mode, results)
+            return results[1]
+
+        yield both
+
+
+def check_operations(api, bundle, output, marketplace, previous):
+    with both_versions(api, bundle, previous) as both:
+        for operation, (_, settings) in (READS | WRITES).items():
+            sent, status, rows, _ = both(operation, settings, [{"id": OBJECT, "count": 0}])
+            assert status == "succeeded" and rows and len(sent) == (2 if operation in WRITES else 1)
+        print("All 21 operations match", BASELINE)
+
+
+def check_failures(api, bundle, output, marketplace, previous):
+    with both_versions(api, bundle, previous) as both:
+        item = {"markdown": "# Über Café\n\n- 東京", "url": "https://example.test/guide?q=notes#examples",
+                "key": "k" * 255}
+        window = [dict(key=f"note-{i}", markdown="" if i == 15 else f"Note {i}") for i in range(17)]
+        page = {"structureId": "RootPage"}
+        for mode, operation, settings, items, writes in [
+            ("ok", "appendDailyNote", {"date": "2024-02-29", "retryKey": "{{ $json.key }}"}, [item], 1),
+            ("ok", "createObject", page, [item], 1),
+            ("ok", "saveWebLink", {}, [item], 1),
+            ("ok", "saveWebLink", {"markdown": "An **Überblick**."}, [item], 1),
+            ("ok", "appendDailyNote", {}, [{"markdown": "é" * 100000}], 1),
+            ("mixed", "appendDailyNote", {}, [item, {"markdown": ""}, item], 2),
+            ("mixed", "appendDailyNote", {"retryKey": "{{ $json.key }}"}, window, 16),
+            ("wrong", "appendDailyNote", {}, [item], 0),
+            ("oversize", "appendDailyNote", {}, [item], 0),
+            ("lost", "appendDailyNote", {}, [item, item], 1),
+            ("missing", "createObject", page, [item, item], 1),
+            ("rate", "appendDailyNote", {}, [item], 1),
+        ]:
+            sent, status, rows, failures = both(operation, settings, items, mode)
+            assert sent[0][:2] == ("GET", "/space") and len(sent) == writes + 1
+            assert status == ("succeeded" if mode in ("ok", "mixed") else "failed")
+            if mode in ("ok", "mixed"):
+                assert len(rows) == writes
+            if mode == "mixed":
+                index = next(i for i, row in enumerate(items) if not row["markdown"])
+                failure, = failures
+                assert failure["item"] == items[index] and failure["error"].startswith(f"item {index}:")
+        print("Unicode, size, partial failure, lost reply and rate limit cases match", BASELINE)
+
+
+def check_migrate(api, bundle, output, marketplace, previous):
+    calls, state = [], {"mode": "ok"}
+    with api.tenant(provider(calls, state)) as call:
+        old, recipe, _ = install(api, call, previous, BASELINE)
+        account = create_account(call, recipe)
+        # Both old nodes rely on their implicit default operation.
+        flow = call("FlowService/CreateFlow", name="Two old nodes")["flow"]
+        start, = flow["nodes"]
+        flow.update(nodes=[start,
+            dict(id="read", type=old["read"], configJson=json.dumps(dict(credential=account))),
+            dict(id="write", type=old["write"], configJson=json.dumps(dict(
+                credential=account, spaceId=SPACE, markdown="Space {{ $json.title }}", retryKey="once")))],
+            edges=[{"from": start["id"], "to": "read"}, {"from": "read", "to": "write"}])
+        call("FlowService/SaveFlow", flow=flow, expectedDraftVersion=flow["draftVersion"])
+        flow = call("FlowService/GetFlow", id=flow["id"])["flow"]
+        version, original = flow["draftVersion"], flow["nodes"]
+        receipt = [{"spaceId": SPACE, "status": "accepted"}]
+        assert receipts(call, flow, "write", [{}]) == receipt
+        before = list(calls)
+        call("VersionService/PublishFlow", flowId=flow["id"], expectedDraftVersion=version,
+             expectedPublishedVersion=flow.get("publishedVersion", "0"))
+
+        new, recipe, activation = install(api, call, bundle, CANDIDATE)
+        rows = call("PluginService/ListPluginCredentials", package="capacities", version=CANDIDATE)["candidates"]
+        match, = [c for c in rows if c["id"] == account]
+        assert match["targetType"] == recipe and not match.get("reason")
+        change = dict(id=account, targetType=recipe, revision=match["revision"], grant=True)
+        call("PluginService/SetPluginActivation", **activation, changes=[change])
+        flow = call("FlowService/GetFlow", id=flow["id"])["flow"]
+        assert flow["nodes"] == original and flow["publishedVersion"] == version
+        review = call("FlowService/ReviewPluginUpgrade", flow=flow)
+        assert not review.get("candidates"), review
+        print("1.0.0 account reused; no automatic upgrade offered")
+
+        edges = flow["edges"]
+        for node in flow["nodes"]:
+            if node["id"] in ("read", "write"):
+                operation = "getSpace" if node["id"] == "read" else "appendDailyNote"
+                node.update(type=new["api"], configJson=json.dumps(dict(
+                    json.loads(node["configJson"]), resource=RESOURCE[operation], operation=operation)))
+        call("FlowService/SaveFlow", flow=flow, expectedDraftVersion=version)
+        flow = call("FlowService/GetFlow", id=flow["id"])["flow"]
+        assert flow["edges"] == edges
+        calls.clear()
+        assert receipts(call, flow, "write", [{}]) == receipt and calls == before
+        calls.clear()
+        assert receipts(call, flow, "write", [{}], draft=False) == receipt and calls == before
+        print("Replaced nodes send the same requests; the published 1.0.0 flow still runs")
+
+        calls.clear()
+        restored = call("VersionService/RestoreVersion", flowId=flow["id"], version=version,
+                        expectedDraftVersion=flow["draftVersion"])["flow"]
+        assert restored["nodes"] == original and not calls
+        print("Rollback to 1.0.0 restored the draft without a request")
+
+
+PARTS = {"api": check_api, "operations": check_operations, "failures": check_failures, "migrate": check_migrate}
+
+
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--wormation", type=Path, default=Path("../../wormation"))
     parser.add_argument("--bundle", type=Path)
-    parser.add_argument("--previous-bundle", type=Path, help="Published 0.1.1 bundle for draft upgrade and rollback")
-    parser.add_argument("--export-smoke", type=Path)
-    parser.add_argument("--migration", action="store_true")
-    parser.add_argument("--marketplace", action="store_true")
+    parser.add_argument("--previous-bundle", type=Path, help="Published 1.0.0 bundle, needed for every part except api")
+    parser.add_argument("--part", choices=PARTS, action="append", help="Run only this part. Repeat for several")
+    parser.add_argument("--export-smoke", type=Path, help="Write the example flows instead of comparing them")
+    parser.add_argument("--marketplace", action="store_true", help="Install the published release from GitHub")
     args = parser.parse_args()
-    if args.migration and (not args.bundle or args.previous_bundle or args.export_smoke):
-        parser.error("--migration requires the approved 0.1.0 --bundle alone")
+    parts = args.part or (list(PARTS) if args.previous_bundle else ["api"])
+    if parts != ["api"] and not args.previous_bundle:
+        parser.error("only the api part runs without --previous-bundle")
     sys.path.insert(0, str(args.wormation.resolve() / "crates/plugin-host/fixtures"))
     import integration
     with tempfile.TemporaryDirectory() as tmp:
@@ -475,4 +540,5 @@ if __name__ == "__main__":
         if not args.bundle:
             subprocess.run([integration.SERVER, "plugin", "pack", "--manifest", "manifest.toml",
                             "--component", "plugin.wasm", "--output", bundle], check=True)
-        compare(integration, bundle, args.export_smoke, args.migration, args.marketplace, args.previous_bundle)
+        for part in parts:
+            PARTS[part](integration, bundle, args.export_smoke, args.marketplace, args.previous_bundle)

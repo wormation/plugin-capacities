@@ -298,7 +298,7 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "plugin-capacities"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "chrono",
  "serde_json",
@@ -708,9 +708,9 @@ dependencies = [
 
 [[package]]
 name = "wormation-plugin-sdk"
-version = "0.3.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "16a265bbbc198864d4d14c8097acc1b6c9a802fa9a9af5c16725e19b359d6061"
+checksum = "39c1bc28828230fbd89c104425c81586399db21169765311695ffdbfa2f4b97a"
 dependencies = [
  "serde_json",
  "wit-bindgen",
