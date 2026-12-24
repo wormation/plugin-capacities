@@ -38,7 +38,7 @@ Use Wormation server, workers and Admin UI **0.53.0 or later** with protocol
    **Operation** to **Browse by Name or ID**. A dropdown named **Browse**
    appears. Choose what to look up and run the node with one item (`{}`).
    The sample starts with **Object types (structures)**.
-3. Inspect `options` in the output. Each entry has `title` and `id`.
+3. Each result is an item with `title` and `id`.
    To use one result, enter its ID or exact title in **Select one result** and
    test again. Map `{{ $json.id }}` into the next node. If two titles match,
    select an ID or narrow the search. Selection applies to the current result
@@ -49,8 +49,8 @@ configured. In a separate **Capacities** node with the same account, set
 **Resource** to **Space**, **Operation** to **Browse by Name or ID** and
 **Browse** to **Collections**. Leave **Find by name** blank to list all
 collections. Click **Test this node**. If it is disabled because there is no
-recorded input, use **Load input** first. Copy the `id` next to the desired
-`title` in `options` into **Collection ID** on the original node.
+recorded input, use **Load input** first. Copy the `id` of the item with
+the desired `title` into **Collection ID** on the original node.
 
 | Browse | Find by name | What comes back |
 |---|---|---|
@@ -73,8 +73,8 @@ to Object** instead and enter the space UUID from **Space → Get Space**.
 
 ## Read API data
 
-- **Get Space** returns the token's space. **Get Structures** includes
-  full property definitions and collections. **Objects → Get** returns typed
+- **Get Space** returns the token's space. **Get Structures** returns one
+  item per object type with its property definitions and collections. **Objects → Get** returns typed
   properties, content and available file metadata.
 - **Objects → Search** returns one item per match in relevance order. Supply
   1–512 characters, optionally 1–25 structure IDs such as `["RootPage"]`,
@@ -85,21 +85,25 @@ to Object** instead and enter the space UUID from **Space → Get Space**.
   select created or last updated and set at least one UTC boundary, e.g.
   `2026-01-01T00:00:00Z`.
 
-For all six operations, two entries in `results` produce two Wormation items.
+**Every operation that returns a list emits one item per entry.** This covers
+Search, the five List operations, **Get Structures** and **Browse by Name or ID**.
+Two results produce two Wormation items, so `{{ $json.id }}` and
+`{{ $json.title }}` work directly. All other operations emit one item per input.
 Connect **Get as Markdown** directly and use `{{ $json.id }}` for
-**Object ID**. An empty `results` array produces zero items, so the next
+**Object ID**. An empty list produces zero items, so the next
 node skips that input. Order and duplicate matches are preserved.
 
-Enable **Keep full results page** to return one item per request, including
-empty pages. This makes `{{ $json.results }}` available, along with
-`hasMore` and `nextCursor` for lists.
+Enable **Raw result** to get the original JSON in one item per request, including
+empty lists. The entries are then in `{{ $json.results }}`, or in `structures`
+for Get Structures. Browse prepares its own list, `options`, from the API
+response. Paged lists add `hasMore` and `nextCursor`.
 
-- **Two-page example:** Enable **Keep full results page** on the first list
+- **Two-page example:** Enable **Raw result** on the first list
   and leave Cursor blank. If
   `{{ $json.hasMore }}` is true, use the same list and filter with Cursor
   `{{ $json.nextCursor }}`. Leave the checkbox off on the second list to
   emit its objects individually. For more pages use a bounded loop with
-  page mode enabled. A blank cursor starts over.
+  the checkbox enabled. A blank cursor starts over.
 
 ## Write to the selected space
 
@@ -196,8 +200,13 @@ For MCP or imported flows, set both values and keep the other settings:
 ```
 
 A write node without a stored operation appended to the daily note. In 2.0.0 a
-missing resource and operation mean **Get Space**, so always set both. Requests,
-receipts and items have not changed.
+missing resource and operation mean **Get Space**, so always set both.
+
+**Changed output:** Get Structures and Browse now emit one item per result. Change
+`{{ $json.structures[0].id }}` or `{{ $json.options[0].id }}` to `{{ $json.id }}`
+and check how often the next node runs. Enable **Raw result**
+(`"keepPage":true`) to keep the old output. Other requests, receipts and items
+have not changed.
 
 To roll back, restore and publish the previous flow version. Check the space
 before repeating a write with an unknown result. Disable 1.0.0 only when no

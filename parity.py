@@ -29,7 +29,7 @@ BLOCK = '{"type":"HorizontalLineBlock"}'
 # Operation -> resource and settings for one request. Writes also need a space.
 READS = {
     "getSpace": ("space", {}),
-    "getStructures": ("space", {}),
+    "getStructures": ("space", {"keepPage": True}),  # 1.0.0 always kept its list
     "browse": ("space", {"browseFor": "objects", "searchText": "note", "pick": "Note"}),
     "searchObjects": ("objects", {"query": "two"}),
     "getObject": ("objects", {"objectId": "{{ $json.id }}"}),
@@ -247,14 +247,16 @@ def check_routes(api, call, calls, kind, credential):
         return run(operation, method, path, **settings)
 
     assert read("getSpace", "/space")["id"] == SPACE
-    assert read("getStructures", "/space/structures")["structures"][0]["id"] == "RootPage"
+    assert read("getStructures", "/space/structures")["id"] == "RootPage"
+    kept = read("getStructures", "/space/structures", keepPage=True)
+    assert [s["id"] for s in kept["structures"]] == ["RootPage"]
     hit = read("browse", "/objects/search", "POST", browseFor="objects", searchText="note", pick="Note")
     assert hit["id"] == OBJECT
     assert read("getObject", "/object", objectId=hit["id"])["id"] == OBJECT
     assert read("getMarkdown", "/object/markdown", objectId="{{ $json.id }}")["markdown"] == "# Note"
     assert read("searchObjects", "/objects/search", "POST", query="note") == MATCHES[0]
     assert read("searchObjects", "/objects/search", "POST", query="two", keepPage=True) == {"results": MATCHES}
-    collection, = read("browse", "/space/structures", browseFor="collections")["options"]
+    collection = read("browse", "/space/structures", browseFor="collections")
     assert collection == {"id": OBJECT, "title": "Test", "structureId": "RootPage"}
     for suffix, op, key in [("structure", "listByStructure", "structureId"), ("tag", "listByTag", "tagId"),
                             ("collection", "listByCollection", "collectionId"), ("backlinks", "listBacklinks", "objectId")]:
@@ -269,12 +271,12 @@ def check_routes(api, call, calls, kind, credential):
     params = parse_qs(urlsplit(calls[-1][1]).query)
     assert params["range[from]"] == ["2026-01-01T00:00:00Z"] and params["structureId"] == ["RootPage", "RootTag"]
     for target in ["structures", "properties"]:
-        assert read("browse", "/space/structures", browseFor=target)["options"][0]["title"]
-    assert read("browse", "/objects/structure", browseFor="tags")["nextCursor"] == OBJECT
-    assert read("browse", "/objects/structure", browseFor="tags", browseCursor=OBJECT) == {
+        assert read("browse", "/space/structures", browseFor=target)["title"]
+    assert read("browse", "/objects/structure", browseFor="tags", keepPage=True)["nextCursor"] == OBJECT
+    assert read("browse", "/objects/structure", browseFor="tags", browseCursor=OBJECT, keepPage=True) == {
         "options": [], "hasMore": False, "nextCursor": None}
-    assert read("browse", "/objects/structure", browseFor="objects", browseStructure="RootPage")["options"][0]["id"] == OBJECT
-    assert read("browse", "/objects/search", "POST", browseFor="tags", searchText="note")["options"]
+    assert read("browse", "/objects/structure", browseFor="objects", browseStructure="RootPage")["id"] == OBJECT
+    assert read("browse", "/objects/search", "POST", browseFor="tags", searchText="note")["id"] == OBJECT
     assert calls[-1][3]["structureIds"] == ["RootTag"]
     for op, method, path in [
         ("createStructuredObject", "POST", "/object"),
@@ -427,7 +429,11 @@ def check_operations(api, bundle, output, marketplace, previous):
         for operation, (_, settings) in (READS | WRITES).items():
             sent, status, rows, _ = both(operation, settings, [{"id": OBJECT, "count": 0}])
             assert status == "succeeded" and rows and len(sent) == (2 if operation in WRITES else 1)
-        print("All 21 operations match", BASELINE)
+        # Without a selected match, 1.0.0 returned what keepPage returns now.
+        for target in ("objects", "tags", "structures", "collections", "properties"):
+            _, status, rows, _ = both("browse", {"browseFor": target, "searchText": "t", "keepPage": True}, [{}])
+            assert status == "succeeded" and len(rows) == 1 and "options" in rows[0]
+        print("All 21 operations and five Browse targets match", BASELINE)
 
 
 def check_failures(api, bundle, output, marketplace, previous):

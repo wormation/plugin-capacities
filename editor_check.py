@@ -58,6 +58,7 @@ def choose(page, name, query, label):
     field = page.locator("#edit-" + name.lower())
     field.press("Enter")
     search = page.get_by_label(f"Search {name}", exact=True)
+    expect(search).to_be_focused()
     search.fill(query)
     option = page.get_by_role("option")
     expect(option).to_have_count(1)
@@ -65,6 +66,8 @@ def choose(page, name, query, label):
     search.press("ArrowDown")
     search.press("Enter")
     expect(field).to_have_text(label)
+    # A closing list still holds options. Wait before the next search.
+    expect(search).to_have_count(0)
 
 
 def verify(page, url, flow, name):
@@ -128,8 +131,12 @@ def verify(page, url, flow, name):
     expect(permanent).not_to_be_checked()
 
     choose(page, "Resource", "space", "Space")
-    choose(page, "Operation", "find ID", "Browse by Name or ID")
+    choose(page, "Operation", "space ID", "Get Space")
     expect(keep).to_have_count(0)
+    for query, label in (("object types", "Get Structures"), ("find ID", "Browse by Name or ID")):
+        choose(page, "Operation", query, label)
+        expect(keep).to_be_visible()
+        expect(page.get_by_text("Raw result", exact=True)).to_be_visible()
     browse = page.locator("#edit-browseFor")
     browse.press("Enter")
     page.get_by_role("option", name="Collections", exact=True).click()

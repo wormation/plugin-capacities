@@ -57,7 +57,7 @@ fn number(c: &Value, name: &str, default: u64, max: u64) -> Result<u64, String> 
 
 pub fn validate(c: &Value, op: &Operation) -> Result<Option<Uuid>, String> {
     if !op.write {
-        if op.has_results() {
+        if op.rows().is_some() {
             flag(c, "keepPage")?;
         }
         if op.name == "browse" {

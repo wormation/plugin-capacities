@@ -12,8 +12,15 @@ pub struct Operation {
 }
 
 impl Operation {
-    pub fn has_results(&self) -> bool {
-        self.name == "searchObjects" || self.name.starts_with("list")
+    /// The key of a returned list. Each entry becomes an item.
+    pub fn rows(&self) -> Option<&'static str> {
+        match self.name {
+            "getStructures" => Some("structures"),
+            "browse" => Some("options"),
+            "searchObjects" => Some("results"),
+            name if name.starts_with("list") => Some("results"),
+            _ => None,
+        }
     }
 
     pub fn title(&self) -> String {
@@ -152,7 +159,7 @@ fn confirmation(name: &str, label: &str, op: &str) -> Value {
 
 fn lookup_hint(target: &str) -> String {
     format!(
-        "In a separate Capacities node, set Resource to “Space”, Operation to “Browse by Name or ID” and Browse to “{target}”. Run it and copy the ID from options."
+        "In a separate Capacities node, set Resource to “Space”, Operation to “Browse by Name or ID” and Browse to “{target}”. Run it and copy the ID from the output."
     )
 }
 
@@ -202,13 +209,9 @@ fn reads() -> Vec<Value> {
         "listByTime",
     ];
     let browse = |f: Field, targets: &[&str]| field(f.when("browseFor", targets), &["browse"]);
-    let mut keep_page = switch(
-        "keepPage",
-        "Keep full results page",
-        &names(Operation::has_results),
-    );
+    let mut keep_page = switch("keepPage", "Raw result", &names(|op| op.rows().is_some()));
     keep_page["description"] = json!(
-        "By default each match becomes an item. Enable to keep results together, including empty pages and any pagination fields."
+        "By default each result becomes its own item. Enable to get the original JSON in one item, including empty lists, nextCursor and hasMore."
     );
     vec![
         field(
@@ -244,14 +247,14 @@ fn reads() -> Vec<Value> {
         browse(
             Field::text("browseCursor", "Next page cursor")
                 .templates()
-                .description("Use nextCursor with an empty name filter."),
+                .description("Use nextCursor with an empty name filter. Enable “Raw result” on the previous page to get it."),
             &["tags", "objects"],
         ),
         field(
             Field::text("pick", "Select one result (optional)")
                 .templates()
                 .placeholder("Exact name or ID")
-                .description("Run once to see options. Enter one exact name or ID to return just that match as $json.id."),
+                .description("Run once to see the available results. Enter one exact name or ID to return just that match as $json.id."),
             &["browse"],
         ),
         field(

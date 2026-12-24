@@ -80,15 +80,26 @@ pub fn map(
         "Invalid or oversized Capacities response"
     };
     let mut data = parse(reply).ok_or(invalid)?;
-    if op.has_results() {
-        if op.name != "searchObjects" {
+    if op.name == "browse" {
+        let browser = browser.ok_or(invalid)?;
+        data = browser.results(&data)?;
+        if browser.picked() {
+            return Ok(vec![data]);
+        }
+    }
+    if let Some(key) = op.rows() {
+        if op.name.starts_with("list") {
             page(&data)?;
         }
+        let valid = |row: &Value| match key {
+            "results" => summary(row),
+            _ => row["id"].is_string(),
+        };
         // Validate the entire input's reply before forwarding any of its rows.
         let rows = data
-            .get_mut("results")
+            .get_mut(key)
             .and_then(Value::as_array_mut)
-            .filter(|rows| rows.iter().all(summary))
+            .filter(|rows| rows.iter().all(valid))
             .ok_or(invalid)?;
         if !keep_page {
             return Ok(std::mem::take(rows));
@@ -97,13 +108,11 @@ pub fn map(
     }
     let valid = match op.name {
         "getSpace" => payload::uuid(&data["id"]) && data["title"].is_string(),
-        "getStructures" => data["structures"].is_array(),
         "getMarkdown" => {
             payload::uuid(&data["id"])
                 && data["markdown"].is_string()
                 && data["structureId"].is_string()
         }
-        "browse" => return Ok(vec![browser.ok_or(invalid)?.results(&data)?]),
         _ => {
             payload::uuid(&data["id"])
                 && data["structureId"].is_string()

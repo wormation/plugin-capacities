@@ -151,6 +151,11 @@ fn merged_form_keeps_every_operation_and_input_of_the_two_old_nodes() {
                 .collect();
             before["showIf"] = json!({});
         }
+        if name == "keepPage" {
+            // Since 2.0.0 these lists also expand into items.
+            shown.extend(["getStructures".into(), "browse".into()]);
+            before["label"] = after["label"].clone();
+        }
         let mut now: Vec<String> =
             serde_json::from_value(after["showIf"]["operation"].take()).unwrap();
         now.sort_unstable();
@@ -547,6 +552,113 @@ fn list_and_search_expand_only_valid_results_and_allow_page_mode() {
             ),
             Err(NodeError::Config(_))
         ));
+    }
+}
+
+#[test]
+fn structures_and_browse_results_become_items() {
+    let page = json!({"id":"RootPage","title":"Page","propertyDefinitions":[],
+        "collections":[{"id":OBJECT,"title":"Work"},{"id":SPACE,"title":"Archive"}]});
+    let custom = json!({"id":OBJECT,"title":"Book","propertyDefinitions":[],"collections":[]});
+    let structures = json!({"structures":[page,custom]});
+    let work = json!({"id":OBJECT,"title":"Work","structureId":"RootPage"});
+    let archive = json!({"id":SPACE,"title":"Archive","structureId":"RootPage"});
+    let tag = json!({"id":OBJECT,"title":"Urgent","structureId":"RootTag"});
+    let tags = json!({"results":[tag],"hasMore":true,"nextCursor":SPACE});
+    let last = json!({"results":[],"hasMore":false,"nextCursor":null});
+    let run = |config: &Value, data: &Value| {
+        let config = paired(config);
+        Window {
+            offset: 15,
+            collect: true,
+        }
+        .run(
+            &config,
+            &[json!({})],
+            &Cell::new(OUTPUT_LIMIT),
+            |k, _| Ok(config[k].clone()),
+            |_| Ok(reply(data.clone())),
+        )
+        .unwrap()
+    };
+    let get = json!({"operation":"getStructures"});
+    let collections = json!({"operation":"browse","browseFor":"collections"});
+    let browse_tags = json!({"operation":"browse","browseFor":"tags"});
+    for (config, data, rows, kept) in [
+        (&get, &structures, vec![&page, &custom], structures.clone()),
+        (
+            &get,
+            &json!({"structures":[]}),
+            vec![],
+            json!({"structures":[]}),
+        ),
+        (
+            &collections,
+            &structures,
+            vec![&archive, &work],
+            json!({"options":[archive,work]}),
+        ),
+        (
+            &browse_tags,
+            &tags,
+            vec![&tag],
+            json!({"options":[tag],"hasMore":true,"nextCursor":SPACE}),
+        ),
+        (
+            &browse_tags,
+            &last,
+            vec![],
+            json!({"options":[],"hasMore":false,"nextCursor":null}),
+        ),
+    ] {
+        let output = run(config, data);
+        assert_eq!(output.len(), rows.len());
+        for (item, row) in output.iter().zip(rows) {
+            assert_eq!(success(item, 15), *row);
+        }
+        let mut keep = config.clone();
+        keep["keepPage"] = json!(true);
+        let output = run(&keep, data);
+        assert_eq!(output.len(), 1);
+        assert_eq!(success(&output[0], 15), kept);
+    }
+    // A selected match is already a single item.
+    for keep in [false, true] {
+        let pick =
+            json!({"operation":"browse","browseFor":"collections","pick":"work","keepPage":keep});
+        let output = run(&pick, &structures);
+        assert_eq!(output.len(), 1);
+        assert_eq!(success(&output[0], 15), work);
+    }
+    for data in [json!({}), json!({"structures":[page,null]})] {
+        assert!(failure(&run(&get, &data)[0], 15).contains("Invalid"));
+    }
+}
+
+#[test]
+fn only_operations_with_a_list_offer_to_keep_it() {
+    let lists: Vec<_> = fields::OPERATIONS
+        .iter()
+        .filter(|op| op.rows().is_some())
+        .map(|op| op.name)
+        .collect();
+    assert_eq!(
+        lists,
+        [
+            "getStructures",
+            "browse",
+            "searchObjects",
+            "listByStructure",
+            "listByTag",
+            "listByCollection",
+            "listByTime",
+            "listBacklinks"
+        ]
+    );
+    for op in lists {
+        let c = paired(&json!({"operation":op,"keepPage":"true"}));
+        let op = fields::operation(&c).unwrap();
+        assert!(request::validate(&c, op).is_err());
     }
 }
 

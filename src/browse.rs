@@ -33,6 +33,10 @@ impl Browser {
         })
     }
 
+    pub fn picked(&self) -> bool {
+        !self.pick.is_empty()
+    }
+
     pub fn paged(&self) -> bool {
         matches!(self.target.as_str(), "tags" | "objects") && self.search.is_empty()
     }
