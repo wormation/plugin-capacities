@@ -9,6 +9,7 @@ from pathlib import Path
 import socket
 import subprocess
 import sys
+import threading
 import urllib.request
 
 from playwright.sync_api import expect, sync_playwright
@@ -41,6 +42,9 @@ def upload(page, url, bundle, call):
     expect(account).to_be_disabled()
     host.check()
     account.check()
+    permissions = dialog.get_by_role("group", name="Node permissions")
+    for field in parity.PICKERS:
+        permissions.get_by_role("checkbox", name=f"choices:{field} ").check()
     dialog.get_by_role("button", name="Enable", exact=True).click()
     expect(dialog).to_be_hidden()
     plugin, = call("PluginService/ListPlugins")["plugins"]
@@ -56,15 +60,16 @@ def upload(page, url, bundle, call):
 def choose(page, name, query, label):
     """Search a select by keyboard and check the result."""
     field = page.locator("#edit-" + name.lower())
-    field.press("Enter")
     search = page.get_by_label(f"Search {name}", exact=True)
-    expect(search).to_be_focused()
     option = page.get_by_role("option")
-    # An opening list clears its search once, which can remove text typed right away.
+    # A layout transition can dismiss the list or clear its search.
     for _ in range(3):
+        if not search.is_visible():
+            field.press("Enter")
+        expect(search).to_be_focused()
         search.fill(query)
         page.wait_for_timeout(100)
-        if search.input_value() == query:
+        if search.is_visible() and search.input_value() == query:
             break
     expect(option).to_have_count(1)
     expect(option).to_have_text(label)
@@ -117,7 +122,7 @@ def verify(page, url, flow, name):
     expect(keep).to_be_checked()
     choose(page, "Operation", "by collection", "List by Collection")
     expect(page.locator("#edit-collectionId")).to_be_visible()
-    expect(page.get_by_text("Operation to “Browse by Name or ID” and Browse to “Collections”")).to_be_visible()
+    expect(page.get_by_text("Choose Object type for lookup (optional) first.")).to_be_visible()
 
     hard, permanent = page.locator("#edit-hardDelete"), page.locator("#edit-confirmPermanent")
     confirm = page.locator("#edit-confirmDeleteObject")
@@ -190,12 +195,76 @@ def replace(page, url, flow, call, name, account):
     print("Replace node kept the ID and both connections")
 
 
-def no_http(*_):
-    raise AssertionError("Opening or editing a form triggered a provider request")
+def verify_lookups(page, call, flow, calls, pending, release):
+    choose(page, "Resource", "objects", "Objects")
+    expect(page.locator("#edit-operation")).to_have_text("Select…")
+    choose(page, "Operation", "by collection", "List by Collection")
+    parent = page.locator("#edit-lookupStructure")
+    child = page.locator("#edit-collectionId")
+    lookup = page.get_by_role("button", name="Look up Collection ID", exact=True)
+    assert not calls
+    for expanded in (False, True):
+        if expanded:
+            page.get_by_role("button", name="Expand node details").click()
+        parent.fill("")
+        expect(lookup).to_have_count(0)
+        child.fill(parity.SPACE)
+        page.get_by_role("button", name="Look up Object type for lookup (optional)").press("Enter")
+        page.get_by_role("button", name=f"Book · {parity.BOOK}").press("Enter")
+        expect(parent).to_have_value(parity.BOOK)
+        lookup.press("Enter")
+        page.get_by_role("button", name=f"Favorites · {parity.OBJECT}").press("Enter")
+        expect(child).to_have_value(parity.OBJECT)
+
+    # Hold a real response until the parent changes.
+    release.clear()
+    try:
+        lookup.click()
+        assert pending.wait(timeout=5)
+        parent.fill("RootPage")
+        expect(page.get_by_text("Check this value against the new selection.").first).to_be_visible()
+    finally:
+        release.set()
+    lookup.click()
+    page.get_by_role("button", name=f"Favorites · {parity.SPACE}").click()
+    expect(child).to_have_value(parity.SPACE)
+    expect(page.get_by_role("button", name=f"Favorites · {parity.OBJECT}")).to_have_count(0)
+    page.locator("#edit-credential").click()
+    page.get_by_role("option", name="Other space").click()
+    expect(page.get_by_text("Check this value against the new selection.").first).to_be_visible()
+    expect(child).to_have_value(parity.SPACE)
+    page.get_by_role("button", name="Restore sidebar").click()
+    page.keyboard.press("ControlOrMeta+s")
+
+    def saved():
+        nodes = call("FlowService/GetFlow", id=flow["id"])["flow"]["nodes"]
+        config = json.loads(next(n for n in nodes if n["id"] == "edit")["configJson"])
+        return (config.get("collectionId") == parity.SPACE and config.get("lookupStructure") == "RootPage"
+                and "Favorites" not in json.dumps(config))
+
+    cutover.ready(saved)
+    # The editor maintains a stream while a flow is open. Wait for the node itself.
+    page.reload(wait_until="domcontentloaded")
+    page.locator(".rm-node").filter(has_text="Capacities").locator(".node-tile").dblclick()
+    expect(child).to_have_value(parity.SPACE)
+    expect(parent).to_have_value("RootPage")
+    assert calls == ["/space/structures"] * 6
+    print("Both inspectors: nested picks, changed parent and connection, save and reopen passed")
 
 
 def main(bundle, previous=None):
-    with integration.tenant(no_http) as call, sync_playwright() as pw:
+    calls = []
+    provider = parity.picker_provider(calls, {})
+    pending, release = threading.Event(), threading.Event()
+    release.set()
+
+    def respond(*args):
+        if not release.is_set():
+            pending.set()
+            assert release.wait(timeout=8)
+        return provider(*args)
+
+    with integration.tenant(respond) as call, sync_playwright() as pw:
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
@@ -222,6 +291,8 @@ def main(bundle, previous=None):
                            fields={"token": parity.TOKEN})["credential"]["id"]
             if not previous:
                 config["credential"] = account
+                call("CredentialService/CreateCredential", name="Other space", type=recipe,
+                     fields={"token": parity.TOKEN})
             flow = call("FlowService/SaveFlow", flow=dict(name="Capacities form", nodes=[
                 dict(id="start", type="trigger.start", configJson="{}"),
                 dict(id="edit", type=kind, x=300, configJson=json.dumps(config)),
@@ -231,8 +302,10 @@ def main(bundle, previous=None):
             page = browser.new_page(viewport={"width": 1440, "height": 950})
             if previous:
                 replace(page, url, flow, call, name, account)
+                assert not calls
             else:
                 verify(page, url, flow, name)
+                verify_lookups(page, call, flow, calls, pending, release)
             page.close()
             browser.close()
         finally:

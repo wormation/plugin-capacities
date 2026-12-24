@@ -3,7 +3,11 @@
 ## Build
 
 Install Rust's `wasm32-unknown-unknown` target, `wasm-tools` and Python 3.11 or later. The
-plugin uses the Rust SDK `=0.5.0` with `guest-v3` and `forms`.
+plugin uses Rust SDK `=0.6.0` with `guest-v3` and `forms`. Use a Wormation 0.62.0+
+packer. The native tests validate the exported schema with `forms::with_lookup`.
+The host sends picker GETs without custom headers, so [Capacities defaults to the
+latest API version](https://developers.capacities.io/api/overview/versioning).
+Runtime requests still specify `X-Capacities-Api-Version: 1.0.0`.
 
 ```sh
 cargo fmt --check
@@ -14,7 +18,7 @@ wasm-tools component wit plugin.wasm
 export WORMATION_SERVER="$PWD/../../wormation/target/debug/wormation-server"
 python3 check.py
 "$WORMATION_SERVER" plugin pack --manifest manifest.toml --component plugin.wasm \
-  --output capacities-2.0.0.wormation-plugin
+  --output capacities-2.1.0.wormation-plugin
 ```
 
 Expect `wormation:node/node@0.3.0` as the export. Use a new output path for each pack.
@@ -24,12 +28,13 @@ Expect `wormation:node/node@0.3.0` as the export. Use a new output path for each
 
 Build the debug server and run `python3 crates/plugin-host/fixtures/mock_worker.py` in the
 Wormation checkout. You also need the
-[published 1.0.0 bundle](https://github.com/wormation/plugin-capacities/releases/tag/v1.0.0).
+[published 1.0.0](https://github.com/wormation/plugin-capacities/releases/tag/v1.0.0)
+and [2.0.0](https://github.com/wormation/plugin-capacities/releases/tag/v2.0.0) bundles.
 
 ```sh
-new=capacities-2.0.0.wormation-plugin
+new=capacities-2.1.0.wormation-plugin
 old=capacities-1.0.0.wormation-plugin
-python3 -B parity.py --bundle $new --previous-bundle $old
+python3 -B parity.py --bundle $new --previous-bundle $old --upgrade-from capacities-2.0.0.wormation-plugin
 uv run --no-project --with playwright python -B editor_check.py $new
 uv run --no-project --with playwright python -B editor_check.py $new $old
 ```
@@ -42,6 +47,8 @@ can run them in parallel with `--part`:
 |---|---|---|
 | `api` | All routes, MCP, rejected settings, `smoke.json` and `browse.json` | No |
 | `examples` | Imports and runs every file in `docs/workflows` | No |
+| `lookups` | Seven fields, grants, nested results, tag paging, errors and MCP | No |
+| `upgrade` | Review and apply a 2.0.0 upgrade, compare requests and results | No, needs 2.0.0 |
 | `operations` | Every operation matches 1.0.0 | Yes |
 | `failures` | Limits, partial failures and lost replies match 1.0.0 | Yes |
 | `migrate` | Credential reuse, replaced nodes and rollback | Yes |

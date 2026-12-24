@@ -7,7 +7,7 @@
       "name": "Capacities · update a task",
       "credentials": [
         {
-          "type": "plugin:18df2ed85163b2c260eed73fcacdd53ef863845ad1f88ffee7499207020364a2",
+          "type": "plugin:0d765d5320e471b601e3983290e0dc48ae6beb611c5863ccaa3743fe2ff50311",
           "name": "Capacities account"
         }
       ],
@@ -72,7 +72,7 @@
           },
           {
             "id": "find",
-            "type": "tenantpkg.capacities.capacities.api@2.0.0:4c6209847b759b89955fecd44aada533db6af3dc8bf7939b392895a7add129b4",
+            "type": "tenantpkg.capacities.capacities.api@2.1.0:8a37dc303652aa54a4e19e2a794690f6826acb53d8f7b265e6c95c14e069fcb3",
             "position": {
               "x": 540,
               "y": 0
@@ -89,7 +89,7 @@
           },
           {
             "id": "update",
-            "type": "tenantpkg.capacities.capacities.api@2.0.0:4c6209847b759b89955fecd44aada533db6af3dc8bf7939b392895a7add129b4",
+            "type": "tenantpkg.capacities.capacities.api@2.1.0:8a37dc303652aa54a4e19e2a794690f6826acb53d8f7b265e6c95c14e069fcb3",
             "position": {
               "x": 810,
               "y": 0
@@ -104,7 +104,7 @@
           },
           {
             "id": "notes",
-            "type": "tenantpkg.capacities.capacities.api@2.0.0:4c6209847b759b89955fecd44aada533db6af3dc8bf7939b392895a7add129b4",
+            "type": "tenantpkg.capacities.capacities.api@2.1.0:8a37dc303652aa54a4e19e2a794690f6826acb53d8f7b265e6c95c14e069fcb3",
             "position": {
               "x": 1080,
               "y": 0

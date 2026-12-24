@@ -67,11 +67,24 @@ fn manifest_and_complete_schemas_match_sdk() {
     assert_eq!(d.kind, KIND);
     assert_eq!(d.category, "Integrations");
     assert!(!d.automatic_retry);
-    assert_eq!(
-        m["execution"],
-        json!({KIND:{"automatic_retry":false,"requires":["expressions","batch","http","dependent-choices"]}})
-    );
+    assert!(d.config_schema.len() <= 32768);
     let schema = forms::schema(serde_json::from_str(&d.config_schema).unwrap()).unwrap();
+    let mut checked = json!({"fields": schema["fields"]});
+    let mut requires = vec!["expressions", "batch", "http", "dependent-choices"]
+        .into_iter()
+        .map(String::from)
+        .collect::<Vec<_>>();
+    for (name, route) in schema["lookups"].as_object().unwrap() {
+        checked = forms::with_lookup(checked, name, route.clone()).unwrap();
+        requires.push(format!("choices:{name}"));
+    }
+    assert_eq!(checked, schema);
+    let mut declared: Vec<String> =
+        serde_json::from_value(m["execution"][KIND]["requires"].clone()).unwrap();
+    declared.sort();
+    requires.sort();
+    assert_eq!(declared, requires);
+    assert_eq!(m["execution"][KIND]["automatic_retry"], false);
     let fields = schema["fields"].as_array().unwrap();
     for (field, name) in fields.iter().zip(["resource", "operation", "spaceId"]) {
         assert_eq!(field["name"], name);
@@ -96,6 +109,35 @@ fn manifest_and_complete_schemas_match_sdk() {
     ] {
         let field = fields.iter().find(|f| f["name"] == name).unwrap();
         assert_eq!(field["confirmationFor"], reset);
+    }
+}
+
+#[test]
+fn nested_lookups_use_an_optional_literal_without_changing_execution_inputs() {
+    let form = fields::schema();
+    let fields = form["fields"].as_array().unwrap();
+    let index = |name: &str| fields.iter().position(|f| f["name"] == name).unwrap();
+    let parent = &fields[index("lookupStructure")];
+    assert_eq!(parent["runtimeExpression"], false);
+    assert_ne!(parent["required"], true);
+    assert!(parent.get("default").is_none());
+    assert_eq!(
+        parent["showIf"]["operation"],
+        json!(["listByCollection", "appendBlocks", "updateBlock"])
+    );
+    for child in ["propertyId", "collectionId"] {
+        assert!(index("lookupStructure") < index(child));
+        assert_eq!(form["lookups"][child]["within"]["field"], "lookupStructure");
+    }
+    for name in [
+        "structureId",
+        "updateStructure",
+        "browseStructure",
+        "tagId",
+        "collectionId",
+        "propertyId",
+    ] {
+        assert_eq!(fields[index(name)]["expression"], true);
     }
 }
 
@@ -156,6 +198,7 @@ fn merged_form_keeps_every_operation_and_input_of_the_two_old_nodes() {
         [
             "resource",
             "operation",
+            "lookupStructure",
             "simple",
             "taskTitle",
             "taskStatus",

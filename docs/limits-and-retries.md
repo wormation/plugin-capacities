@@ -9,6 +9,11 @@ Capacities limits requests per minute:
 | Get Space, Get Structures, Save Web Link | 10 |
 | All others | 30 |
 
+Each editor lookup, search refresh and next page uses one request on the same account.
+Object types, collections and properties share the Get Structures limit. Tags use
+List by Structure. Wait before retrying a rate-limited lookup, or enter the ID directly.
+Opening a node and saving or running the flow make no picker requests.
+
 The node makes one request per input item. A write adds one request per run if you enter a
 **Space ID** (Get Space) or use property names or plain values (Get Structures). Browse uses the limit of
 the request behind it: Get Structures for object types, collections and properties.

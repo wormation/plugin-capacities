@@ -2,6 +2,8 @@
 
 Each part uses its own disposable tenant, so parts can run at the same time:
   api         example flows, all routes, MCP, rejected settings and revocation
+  lookups     picker requests, approvals, paging and MCP
+  upgrade     compare a 2.0.0 draft before and after the reviewed upgrade
   operations  all operations send the same requests and items as 1.0.0
   failures    limits, partial failures and lost replies match 1.0.0
   examples    import and run every workflow in docs/workflows
@@ -17,12 +19,14 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+import urllib.request
 from urllib.parse import urlsplit, parse_qs
 
 
 ORIGIN = "https://api.capacities.io"
 SPACE = "ac7abb59-b1fd-4102-b549-78e5443610ac"
 OBJECT = "7d2e7f8a-4c3b-4e1d-9f0a-123456789abc"
+BOOK = "4ba6e5c6-3f31-45f2-93a0-27a8b2d91551"
 TOKEN = "fixture-capacities-sentinel"
 BASELINE = "1.0.0"
 BASELINE_SHA = "1946bc96315e38f1d754e5ef4887a7bdddad0b8160505e438fd059a178df52a1"
@@ -60,6 +64,8 @@ RESOURCE = {name: resource for name, (resource, _) in (READS | WRITES).items()} 
 MATCHES = [{"id": OBJECT, "title": "Note", "structureId": "RootPage"},
            {"id": "efc97474-d438-47fb-99ab-5ed3a56e2b89", "title": "Another", "structureId": "RootPage"}]
 CANDIDATE = tomllib.loads(Path("manifest.toml").read_text())["version"]
+PICKERS = {"structureId", "browseStructure", "updateStructure", "lookupStructure",
+           "collectionId", "propertyId", "tagId"}
 
 
 def smoke(kind, recipe):
@@ -171,6 +177,103 @@ def install(api, call, bundle, version, marketplace=False):
                       installation=plugin["installation"], acknowledgeUnsigned=True)
     call("PluginService/SetPluginActivation", **activation)
     return kinds, recipe, activation
+
+
+def picker_provider(calls, state):
+    """Only explicit picker GETs may reach this fixture. Runtime requests use provider()."""
+    def respond(method, path, headers, raw):
+        assert headers["x-fixture-origin"] == ORIGIN and headers["Authorization"] == "Bearer " + TOKEN
+        assert method == "GET" and not raw
+        calls.append(path)
+        if path == "/space/structures":
+            mode = state.get("mode")
+            if mode in (403, 429):
+                return mode, {"message": TOKEN}
+            if mode == "invalid":
+                return 200, {"structures": {}}
+            if mode == "many":
+                return 200, {"structures": [dict(id=str(n), title=f"Type {n}") for n in range(101)]}
+            return 200, {"structures": [
+                dict(id="RootPage", title="Page", collections=[dict(title="Favorites", id=SPACE)],
+                     propertyDefinitions=[]),
+                dict(id=BOOK, title="Book", collections=[dict(title="Favorites", id=OBJECT)],
+                     propertyDefinitions=[dict(id="notes", name="Notes", type="blocks"),
+                                          dict(id="title", name="", type="title")])]}
+        url = urlsplit(path)
+        assert url.path == "/objects/structure"
+        params = parse_qs(url.query)
+        more = "cursor" not in params
+        assert params == dict(id=["RootTag"], pageSize=["25"], **({} if more else {"cursor": [SPACE]}))
+        return 200, dict(results=[dict(title="Work" if more else "Home", id=OBJECT if more else BOOK,
+                                       structureId="RootTag")], hasMore=more, nextCursor=SPACE if more else None)
+    return respond
+
+
+def check_lookups(api, bundle, output, marketplace, previous):
+    calls, state = [], {}
+    with api.tenant(picker_provider(calls, state)) as call:
+        kinds, recipe, activation = install(api, call, bundle, CANDIDATE, marketplace)
+        kind = kinds["api"]
+        credential = create_account(call, recipe)
+        flow = call("FlowService/CreateFlow", name="Picker checks")["flow"]["id"]
+        plugin, = call("PluginService/ListPlugins")["plugins"]
+        assert {o["operation"] for o in plugin["operations"]} == {"choices:" + f for f in PICKERS}
+        grants = [dict(o, approved=True) for o in plugin["operations"]]
+        parent = {"lookupStructure": BOOK}
+
+        def lookup(field, *, denied=None, requests=1, **options):
+            before = len(calls)
+            try:
+                page = call("PluginService/LookupPluginChoices", kind=kind, credentialId=credential,
+                            flowId=flow, field=field, **options)
+            except RuntimeError as error:
+                assert denied and denied in str(error) and TOKEN not in str(error), error
+                page = None
+            else:
+                assert not denied and TOKEN not in json.dumps(page)
+            assert len(calls) == before + requests
+            return page
+
+        lookup("structureId", denied="approval", requests=0)
+        call("PluginService/SetPluginActivation", **activation, operations=grants)
+        for field in ("structureId", "browseStructure", "updateStructure", "lookupStructure"):
+            assert lookup(field, search="boo")["choices"] == [dict(label="Book", value=BOOK)]
+        assert lookup("collectionId", parents=parent)["choices"] == [dict(label="Favorites", value=OBJECT)]
+        assert not lookup("propertyId", parents={"lookupStructure": "RootPage"}).get("choices")
+        properties = lookup("propertyId", parents=parent)["choices"]
+        assert properties == [dict(label="Notes", value="notes", detail="blocks"),
+                              dict(label="title", value="title", detail="title")]
+        assert calls == ["/space/structures"] * 7
+        first = lookup("tagId", search="home")
+        assert not first.get("choices") and SPACE not in json.dumps(first)
+        second = lookup("tagId", search="home", continuation=first["continuation"])
+        assert second["choices"] == [dict(label="Home", value=BOOK)] and not second.get("continuation")
+        state["mode"] = "many"
+        page = lookup("structureId")
+        assert len(page["choices"]) == 100 and page["truncated"]
+        for mode, message in [(403, "permission"), (429, "Retry"), ("invalid", "Unexpected")]:
+            state["mode"] = mode
+            lookup("structureId", denied=message)
+        state.clear()
+        token = call("AuthService/IssueApiToken", name="Picker test",
+                     scopes=["flows:write", "credentials:read"])["token"]
+        args = dict(kind=kind, field="propertyId", flow_id=flow, credential_id=credential, parents=parent)
+        body = dict(jsonrpc="2.0", id=1, method="tools/call",
+                    params=dict(name="lookup_plugin_choices", arguments=args))
+        request = urllib.request.Request(call.url + "/mcp", json.dumps(body).encode(), {
+            "Authorization": "Bearer " + token, "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-06-18"})
+        with urllib.request.urlopen(request, timeout=15) as response:
+            text = response.read().decode()
+        assert TOKEN not in text
+        if not text.startswith("{"):
+            text = next(line[5:] for line in text.splitlines() if line.startswith("data:") and "result" in line)
+        assert json.loads(text)["result"]["structuredContent"]["choices"] == properties
+        call("PluginService/SetPluginActivation", **activation,
+             operations=[o for o in grants if o["operation"] != "choices:propertyId"])
+        lookup("propertyId", parents=parent, denied="approval", requests=0)
+        assert lookup("collectionId", parents=parent)["choices"][0]["value"] == OBJECT
+        print("Seven declared lookups, nested results, tag paging, errors, MCP and per-field grants passed")
 
 
 def provider(calls, state):
@@ -383,6 +486,11 @@ def check_discovery(call, kind):
     for resource in dict.fromkeys(RESOURCE.values()):
         desc = forms.describe(call, token, kind, resource=resource)
         assert desc["credentials"] == listed["credentials"] and TOKEN not in json.dumps(desc)
+        pickers = {f["name"]: f for f in desc["configSchema"]["fields"] if f.get("lookup") == "declared"}
+        assert pickers.keys() == PICKERS
+        for child in ("propertyId", "collectionId"):
+            parent, = pickers[child]["lookupParents"]
+            assert parent["name"] == "lookupStructure" and not parent["optional"]
         field = next(f for f in desc["configSchema"]["fields"] if f["name"] == "operation")
         found = {o["value"] for o in field["options"] if resource in o["parents"]}
         assert found == {k for k, v in RESOURCE.items() if v == resource}
@@ -508,6 +616,67 @@ def check_failures(api, bundle, output, marketplace, previous):
                 failure, = failures
                 assert failure["item"] == items[index] and failure["error"].startswith(f"item {index}:")
         print("Unicode, size, partial failure, lost reply and rate limit cases match", BASELINE)
+
+
+def check_upgrade(api, bundle, output, marketplace, previous):
+    assert hashlib.sha256(previous.read_bytes()).hexdigest() == (
+        "48f8f3c39d7968b755344db4f0654a4c23ee769538c590579b4102a37ad04f83")
+    calls = []
+    with api.tenant(provider(calls, {"mode": "ok"})) as call:
+        old, recipe, _ = install(api, call, previous, "2.0.0")
+        credential = create_account(call, recipe)
+        config = dict(resource="objects", operation="listByCollection", credential=credential, collectionId=OBJECT)
+        flow = call("FlowService/CreateFlow", name="Upgrade Capacities")["flow"]
+        start, = flow["nodes"]
+        flow.update(nodes=[start, dict(id="list", type=old["api"], configJson=json.dumps(config))],
+                    edges=[{"from": start["id"], "to": "list"}])
+        call("FlowService/SaveFlow", flow=flow, expectedDraftVersion=flow["draftVersion"])
+        flow = call("FlowService/GetFlow", id=flow["id"])["flow"]
+        call("VersionService/PublishFlow", flowId=flow["id"], expectedDraftVersion=flow["draftVersion"],
+             expectedPublishedVersion=flow.get("publishedVersion", "0"))
+        new, recipe, activation = install(api, call, bundle, CANDIDATE)
+        # Compare the installed schemas, including all 24 operations and their conditions.
+        types = {t["type"]: t for t in call("FlowService/ListNodeTypes")["types"]}
+
+        def inputs(kind):
+            fields = json.loads(types[kind]["configSchemaJson"])["fields"]
+            return [{k: v for k, v in field.items() if k not in ("description", "lookup", "lookupParents")}
+                    for field in fields if field["name"] not in ("credential", "lookupStructure")]
+
+        assert inputs(old["api"]) == inputs(new["api"])
+        match, = call("PluginService/ListPluginCredentials", package="capacities", version=CANDIDATE)["candidates"]
+        assert match["id"] == credential and match["targetType"] == recipe
+        change = dict(id=credential, targetType=recipe, revision=match["revision"], grant=True)
+        call("PluginService/SetPluginActivation", **activation, changes=[change])
+        selection = [dict(nodeId="list", source=old["api"], target=new["api"])]
+        review = call("FlowService/ReviewPluginUpgrade", flow=flow, selection=selection, savedDraft=True)
+        assert review.get("review") and review.get("patch"), review
+        call("FlowService/ApplyPluginUpgrade", flowId=flow["id"], draftVersion=flow["draftVersion"],
+             selection=selection, review=review["review"])
+        upgraded = call("FlowService/GetFlow", id=flow["id"])["flow"]
+        node = next(n for n in upgraded["nodes"] if n["id"] == "list")
+        assert node["type"] == new["api"] and json.loads(node["configJson"]) == config
+        assert not calls
+        expected = receipts(call, upgraded, "list", [{}], draft=False)
+        assert expected and len(calls) == 1
+        request, = calls
+        for settings in (config, dict(config, lookupStructure=BOOK),
+                         dict(config, collectionId="{{ $json.collection }}")):
+            calls.clear()
+            node["configJson"] = json.dumps(settings)
+            assert receipts(call, upgraded, "list", [{"collection": OBJECT}]) == expected
+            assert calls == [request]
+        for operation in ("appendBlocks", "updateBlock"):
+            results = []
+            for kind, extra in [(old["api"], {}), (new["api"], {}), (new["api"], {"lookupStructure": BOOK})]:
+                calls.clear()
+                settings = dict(WRITES[operation][1], resource="blocks", operation=operation,
+                                credential=credential, propertyId="notes", **extra)
+                result = api.run(call, kind, settings, [{}])
+                assert result["status"] == "succeeded" and len(calls) == 1
+                results.append((list(calls), result["itemsJson"]))
+            assert results[0] == results[1] == results[2]
+        print("2.0.0 upgrade preserved settings, published read, templates and block request bodies")
 
 
 def check_migrate(api, bundle, output, marketplace, previous):
@@ -681,7 +850,9 @@ def check_examples(api, bundle, output, marketplace, previous):
     print(len(cases), "example workflows imported and ran with the documented requests and items")
 
 
-PARTS = {"api": check_api, "examples": check_examples, "operations": check_operations, "failures": check_failures, "migrate": check_migrate}
+PARTS = {"api": check_api, "examples": check_examples, "lookups": check_lookups,
+         "operations": check_operations, "failures": check_failures, "migrate": check_migrate,
+         "upgrade": check_upgrade}
 
 
 if __name__ == "__main__":
@@ -689,13 +860,19 @@ if __name__ == "__main__":
     parser.add_argument("--wormation", type=Path, default=Path("../../wormation"))
     parser.add_argument("--bundle", type=Path)
     parser.add_argument("--previous-bundle", type=Path, help="Published 1.0.0 bundle, needed for operations, failures and migrate")
+    parser.add_argument("--upgrade-from", type=Path, help="Published 2.0.0 bundle for upgrade review")
     parser.add_argument("--part", choices=PARTS, action="append", help="Run only this part. Repeat for several")
     parser.add_argument("--export-smoke", type=Path, help="Write the example flows instead of comparing them")
     parser.add_argument("--marketplace", action="store_true", help="Install the published release from GitHub")
     args = parser.parse_args()
-    parts = args.part or (list(PARTS) if args.previous_bundle else ["api", "examples"])
-    if not {"api", "examples"}.issuperset(parts) and not args.previous_bundle:
-        parser.error("only the api and examples parts run without --previous-bundle")
+    enabled = ["api", "examples", "lookups"]
+    if args.previous_bundle:
+        enabled.extend(["operations", "failures", "migrate"])
+    if args.upgrade_from:
+        enabled.append("upgrade")
+    parts = args.part or enabled
+    if not set(enabled).issuperset(parts):
+        parser.error("upgrade needs --upgrade-from; operations, failures and migrate need --previous-bundle")
     sys.path.insert(0, str(args.wormation.resolve() / "crates/plugin-host/fixtures"))
     import integration
     with tempfile.TemporaryDirectory() as tmp:
@@ -704,4 +881,5 @@ if __name__ == "__main__":
             subprocess.run([integration.SERVER, "plugin", "pack", "--manifest", "manifest.toml",
                             "--component", "plugin.wasm", "--output", bundle], check=True)
         for part in parts:
-            PARTS[part](integration, bundle, args.export_smoke, args.marketplace, args.previous_bundle)
+            previous = args.upgrade_from if part == "upgrade" else args.previous_bundle
+            PARTS[part](integration, bundle, args.export_smoke, args.marketplace, previous)

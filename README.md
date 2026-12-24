@@ -14,6 +14,10 @@ One **Capacities** node covers everything. Choose a **Resource**, then an **Oper
 | Daily notes | Append to Daily Note |
 | Web links | Save Web Link |
 
+In a saved flow, use **Look up** to pick an object type, collection, property or tag
+by name. For example, select **Objects → List by Collection**, choose the **Book**
+object type, then pick **Favorites**. You can also paste an ID or use a template.
+
 An operation that returns a list emits one item per result, so the next node can use
 `{{ $json.id }}` and `{{ $json.title }}` directly.
 
@@ -25,11 +29,12 @@ Set properties by name with plain values. The node looks up the IDs and types:
 
 ## Quick start
 
-You need Wormation **0.53.0 or later** and a Capacities API token.
+Version 2.1.0 needs Wormation **0.62.0 or later** and a Capacities API token.
 
 1. In **Admin settings → Plugins**, install `wormation/plugin-capacities` from the
    Marketplace or upload a `.wormation-plugin` file. Approve the host `api.capacities.io`
-   and the **Capacities** credential type.
+   and the **Capacities** credential type. Review and approve the optional
+   [lookups](docs/getting-started.md#find-ids) you want editors to use.
 2. Under **Credentials → Capacities**, save your API token.
 3. Import [append-to-daily-note.json](docs/workflows/append-to-daily-note.json) with
    **Flows → Import JSON** and select your account in the Capacities node.
@@ -55,11 +60,10 @@ You need Wormation **0.53.0 or later** and a Capacities API token.
 - [Example workflows](docs/workflows/README.md): seven common tasks, step by step
 - [Operations](docs/operations.md): settings and output of every operation
 - [Limits and retries](docs/limits-and-retries.md): rate limits, batches, safe repeats
-- [Upgrading](docs/upgrading/README.md): move from 1.0.0 or 0.1.x to 2.0.0
+- [Upgrading](docs/upgrading/README.md): move existing flows to 2.1.0
 - [Development](docs/development.md): build, test and package the plugin
 
 ## Upgrading
 
-Version 2.0.0 replaces the **Capacities Read** and **Capacities Write** nodes with one
-**Capacities** node. Existing nodes keep running on 1.0.0 until you replace them. Follow
-the [upgrade guide](docs/upgrading/README.md).
+Use **Preview upgrade** for 2.0.0 nodes. For the older **Capacities Read** and
+**Capacities Write** nodes, follow the [upgrade guide](docs/upgrading/README.md).

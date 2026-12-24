@@ -12,7 +12,15 @@ with tempfile.TemporaryDirectory() as folder:
     bundle = Path(folder) / "capacities.wormation-plugin"
     subprocess.run(cli + ["pack", "--manifest", "manifest.toml", "--component",
                           "plugin.wasm", "--output", bundle], check=True)
-    assert json.loads(bundle.read_bytes())["manifest"]["kinds"] == ["capacities.api"]
+    manifest = json.loads(bundle.read_bytes())["manifest"]
+    assert manifest["kinds"] == ["capacities.api"]
+    manifest["execution"]["capacities.api"]["requires"].remove("choices:tagId")
+    invalid = Path(folder) / "missing-grant.json"
+    invalid.write_text(json.dumps(manifest))
+    rejected = subprocess.run(cli + ["pack", "--manifest", invalid, "--component", "plugin.wasm",
+                                    "--output", Path(folder) / "invalid.wormation-plugin"],
+                              capture_output=True, text=True)
+    assert rejected.returncode and "execution policies" in rejected.stderr, rejected
     config = Path(folder) / "config.json"
     items = Path(folder) / "items.json"
 

@@ -174,11 +174,8 @@ fn confirmation(name: &str, label: &str, op: &str) -> Value {
     f
 }
 
-fn lookup_hint(target: &str) -> String {
-    format!(
-        "In a separate Capacities node, set Resource to “Space”, Operation to “Browse by Name or ID” and Browse to “{target}”. Run it and copy the ID from the output."
-    )
-}
+const STRUCTURE_HINT: &str =
+    "Look up an object type by name, enter its ID or map the ID from Space → Browse by Name or ID.";
 
 const OBJECT_HINT: &str = "Enter the ID or a reference copied in Capacities with ⋯ → Copy object reference. In a separate Capacities node, set Resource to “Space” and Operation to “Browse by Name or ID”, choose Objects and search by name. Copy the ID or map {{ $json.id }} after selecting one match.";
 
@@ -195,7 +192,7 @@ fn identifiers() -> [Value; 3] {
             Field::identifier("structureId", "Structure ID")
                 .templates()
                 .placeholder("RootPage")
-                .description(&lookup_hint("Object types (structures)")),
+                .description(STRUCTURE_HINT),
             &["listByStructure", "createObject", "createStructuredObject"],
         ),
         field(
@@ -263,7 +260,7 @@ fn reads() -> Vec<Value> {
             Field::text("browseStructure", "Object type ID")
                 .templates()
                 .placeholder("RootPage")
-                .description("Required for objects without a name filter. To find an ID, select “Object types (structures)” in the Browse dropdown above and run the node."),
+                .description("Required for objects without a name filter. Look up an object type or enter its ID."),
             &["objects", "collections", "properties"],
         ),
         browse(
@@ -280,11 +277,17 @@ fn reads() -> Vec<Value> {
             &["browse"],
         ),
         field(
-            Field::identifier("tagId", "Tag ID").templates().description(&lookup_hint("Tags")),
+            Field::identifier("tagId", "Tag ID").templates().description("Look up a tag one page at a time, or map its ID from Space → Browse by Name or ID."),
             &["listByTag"],
         ),
         field(
-            Field::identifier("collectionId", "Collection ID").templates().description(&lookup_hint("Collections")),
+            Field::text("lookupStructure", "Object type for lookup (optional)")
+                .runtime_expression(false)
+                .description("Choose an object type to look up its collections or properties. Leave blank to enter an ID directly. This setting is ignored during runs."),
+            &["listByCollection", "appendBlocks", "updateBlock"],
+        ),
+        field(
+            Field::identifier("collectionId", "Collection ID").templates().description("Look up a collection of the selected type, or enter or map its ID."),
             &["listByCollection"],
         ),
         field(
@@ -413,7 +416,7 @@ fn writes() -> Vec<Value> {
         field(
             Field::text("propertyId", "Property ID")
                 .templates()
-                .description("Omit for whiteboards."),
+                .description("Look up a property of the selected type or enter its ID. Only some properties accept blocks. Omit for whiteboards."),
             &["appendBlocks", "updateBlock"],
         ),
         field(
@@ -455,7 +458,7 @@ fn writes() -> Vec<Value> {
             Field::text("updateStructure", "Structure ID (optional)")
                 .templates()
                 .placeholder("RootPage")
-                .description("Object type to update. Needed only for property names or plain values."),
+                .description("Look up or enter the object type to update. Needed only for property names or plain values."),
             &["updateObject"],
         ),
         data(
@@ -503,12 +506,42 @@ fn writes() -> Vec<Value> {
     ]
 }
 
+fn lookups() -> Value {
+    let types = json!({
+        "path": "/space/structures", "items": "/structures",
+        "label": ["/title", "/id"], "value": "/id"
+    });
+    let nested = |items: &str| {
+        let mut route = types.clone();
+        route["within"] = json!({"match": "/id", "field": "lookupStructure", "items": items});
+        route
+    };
+    let mut properties = nested("/propertyDefinitions");
+    properties["label"] = json!(["/name", "/id"]);
+    properties["detail"] = json!("/type");
+    json!({
+        "structureId": types,
+        "browseStructure": types,
+        "updateStructure": types,
+        "lookupStructure": types,
+        "collectionId": nested("/collections"),
+        "propertyId": properties,
+        "tagId": {
+            "path": "/objects/structure",
+            "query": {"id": {"value": "RootTag"}, "pageSize": {"value": "25"}},
+            "page": {"cursor": "cursor", "next": "/nextCursor"},
+            "items": "/results", "label": ["/title", "/id"], "value": "/id"
+        }
+    })
+}
+
 pub fn schema() -> Value {
     let mut fields = Vec::from(selectors());
     fields.extend(identifiers());
     fields.extend(reads());
     fields.extend(writes());
-    json!({"fields": fields})
+    // Validate the full form with the SDK in native tests, outside the guest fuel budget.
+    json!({"fields": fields, "lookups": lookups()})
 }
 
 pub fn descriptor() -> Descriptor {

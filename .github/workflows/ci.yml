@@ -16,7 +16,7 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - id: build
-        uses: wormation/plugin-release-action@63300d4ba02cb55041efa58ec31063603715ed14 # v1.13.0
+        uses: wormation/plugin-release-action@1de8f0c4103ed4d31d244388cbddd10943661205 # v1.14.0
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: capacities-candidate

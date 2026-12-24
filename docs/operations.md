@@ -3,6 +3,10 @@
 Choose a **Resource** first. **Operation** then shows only what fits that resource. The
 names in the second column are the stored values for MCP and imported flows.
 
+For [lookups](getting-started.md#find-ids), the optional `lookupStructure` setting
+limits collection and property choices in the editor. It has no effect on the request
+sent by the running node. Use `structureId` or `updateStructure` for execution.
+
 ## Output rules
 
 - A list becomes **one item per result**. This covers Search, the five lists, Get

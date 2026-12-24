@@ -1,5 +1,5 @@
 id = "capacities"
-version = "2.0.0"
+version = "2.1.0"
 kinds = ["capacities.api"]
 hosts = ["api.capacities.io"]
 icon = "notebook-pen"
@@ -7,7 +7,11 @@ protocol = "0.3.0"
 
 [execution."capacities.api"]
 automatic_retry = false
-requires = ["expressions", "batch", "http", "dependent-choices"]
+requires = [
+    "expressions", "batch", "http", "dependent-choices",
+    "choices:structureId", "choices:browseStructure", "choices:updateStructure",
+    "choices:lookupStructure", "choices:collectionId", "choices:propertyId", "choices:tagId",
+]
 
 [[credential_types]]
 id = "account"
