@@ -7,6 +7,19 @@ pub struct Prepared {
     pub request: HttpRequest,
     pub deletion: Option<(Uuid, bool)>,
     pub browse: Option<browse::Browser>,
+    /// Names or plain values need the definitions of this structure.
+    pub resolve: Option<String>,
+}
+
+fn send_json(req: &mut HttpRequest, body: &Value) -> Result<(), String> {
+    let body = serde_json::to_vec(body).map_err(|_| "Invalid JSON body")?;
+    if body.len() > 2 * 1024 * 1024 {
+        return Err("Capacities JSON exceeds 2 MiB".into());
+    }
+    req.headers
+        .push(("Content-Type".into(), "application/json".into()));
+    req.body = Some(body);
+    Ok(())
 }
 
 fn request(op: &Operation) -> HttpRequest {
@@ -26,6 +39,10 @@ fn request(op: &Operation) -> HttpRequest {
 
 pub fn lookup() -> HttpRequest {
     request(fields::find("getSpace").expect("space lookup in catalog"))
+}
+
+pub fn structures() -> HttpRequest {
+    request(fields::find("getStructures").expect("structures in catalog"))
 }
 
 fn flag(config: &Value, name: &str) -> Result<bool, String> {
@@ -56,6 +73,9 @@ fn number(c: &Value, name: &str, default: u64, max: u64) -> Result<u64, String> 
 }
 
 pub fn validate(c: &Value, op: &Operation) -> Result<Option<Uuid>, String> {
+    if op.simple() {
+        flag(c, "simple")?;
+    }
     if !op.write {
         if op.rows().is_some() {
             flag(c, "keepPage")?;
@@ -78,8 +98,16 @@ pub fn validate(c: &Value, op: &Operation) -> Result<Option<Uuid>, String> {
         }
         return Ok(None);
     }
-    let space = payload::parse_uuid(c["spaceId"].as_str().unwrap_or_default().trim())
-        .ok_or("Enter the Capacities space UUID")?;
+    // A token belongs to one space. The ID is an optional safeguard.
+    let space = match &c["spaceId"] {
+        Value::Null => None,
+        Value::String(s) if s.trim().is_empty() => None,
+        v => Some(
+            v.as_str()
+                .and_then(|s| payload::parse_uuid(s.trim()))
+                .ok_or("Enter the Capacities space UUID or leave Space ID empty")?,
+        ),
+    };
     if matches!(op.name, "createObject" | "createStructuredObject")
         && !c["structureId"]
             .as_str()
@@ -109,11 +137,11 @@ pub fn validate(c: &Value, op: &Operation) -> Result<Option<Uuid>, String> {
             return Err("Confirm deletion of the block and its children".into());
         }
         "updateObject" if c.get("deleteRequested").is_some() => {
-            return Err("Use Delete Object to move an object to trash".into());
+            return Err("Use Objects → Delete to move an object to trash".into());
         }
         _ => {}
     }
-    Ok(Some(space))
+    Ok(space)
 }
 
 struct Inputs<'a> {
@@ -178,8 +206,7 @@ impl Inputs<'_> {
     }
 
     fn uuid(&self, name: &str) -> Result<Uuid, String> {
-        payload::parse_uuid(self.required(name)?.trim())
-            .ok_or_else(|| format!("Enter a UUID for {name}"))
+        payload::reference(&self.required(name)?).ok_or_else(|| format!("Enter a UUID for {name}"))
     }
 
     fn copy_text(&self, body: &mut Value, key: &str) -> Result<(), String> {
@@ -213,17 +240,21 @@ impl Inputs<'_> {
             let from = self.text("from")?;
             let to = self.text("to")?;
             if from.is_empty() && to.is_empty() {
-                return Err("Specify a UTC time range".into());
+                return Err("Enter From, To or both".into());
             }
             let mut start = None;
             for (key, s) in [("range[from]", from), ("range[to]", to)] {
                 if s.is_empty() {
                     continue;
                 }
+                // Both limits are inclusive, so a day ends with its last millisecond.
+                let s = match s.trim().parse::<NaiveDate>() {
+                    Ok(day) if key == "range[from]" => format!("{day}T00:00:00Z"),
+                    Ok(day) => format!("{day}T23:59:59.999Z"),
+                    Err(_) => s.trim().to_owned(),
+                };
                 let time = DateTime::parse_from_rfc3339(&s)
-                    .ok()
-                    .filter(|_| s.ends_with('Z'))
-                    .ok_or("Use a UTC timestamp ending in Z")?;
+                    .map_err(|_| "Use a date such as 2027-01-15 or a time with Z or an offset")?;
                 if start.is_some_and(|t| t > time) {
                     return Err("From must not be later than To".into());
                 }
@@ -327,7 +358,9 @@ impl Inputs<'_> {
             body["collections"] = ids;
         }
         if let Some(props) = self.data("properties")? {
-            payload::properties(&props)?;
+            if !properties::plain(&props) {
+                payload::properties(&props)?;
+            }
             body["properties"] = props;
         }
         if let Some(blocks) = self.data("propertyBlocks")? {
@@ -343,6 +376,45 @@ impl Inputs<'_> {
             body["structureId"] = json!(self.structure()?);
         }
         Ok(())
+    }
+
+    /// Collect the filled task fields. Empty fields leave the task unchanged.
+    fn task(&self, update: bool) -> Result<Value, String> {
+        let mut props = match self.data("properties")? {
+            None => json!({}),
+            Some(v) if v.is_object() => v,
+            _ => return Err("Supply properties as a JSON object".into()),
+        };
+        for (field, id) in [
+            ("taskTitle", "title"),
+            ("taskStatus", "status"),
+            ("taskDate", "date"),
+        ] {
+            let value = self.text(field)?;
+            if value.trim().is_empty() {
+                continue;
+            }
+            if props.get(id).is_some() {
+                return Err(format!(
+                    "Set the task's {id} in its field or in More properties, not both"
+                ));
+            }
+            let value = value.trim();
+            // Title and date have fixed IDs and types. Only the status needs a lookup.
+            props[id] = match id {
+                "title" => json!({"type":"title","title":{"value":value}}),
+                "date" => json!({"type":"date","date":properties::date(value)
+                    .ok_or("Enter the date as YYYY-MM-DD or a time such as 2027-01-15T09:00:00Z")?}),
+                _ => json!(value),
+            };
+        }
+        if !update && props.get("title").is_none() {
+            return Err("Enter a title for the task".into());
+        }
+        if props == json!({}) {
+            return Err("Fill in at least one field to change".into());
+        }
+        Ok(props)
     }
 
     fn body(&self, op: &str) -> Result<Value, String> {
@@ -382,12 +454,27 @@ impl Inputs<'_> {
                 self.structured(&mut body, op == "updateObject")?
             }
             "updateFromMarkdown" => {
-                body["id"] = json!(self.required("objectId")?);
+                body["id"] = json!(self.uuid("objectId")?);
                 self.markdown(&mut body, false)?;
-                let mut lines = body["markdown"].as_str().unwrap_or_default().lines();
-                if lines.next() != Some("---") || !lines.any(|s| s.trim() == "---") {
-                    return Err("Include YAML frontmatter between --- lines".into());
+                let text = body["markdown"].as_str().unwrap_or_default().trim_start();
+                let mut lines = text.lines();
+                let valid = match lines.next().map(str::trim_end) {
+                    Some("---") => lines.any(|s| s.trim() == "---"),
+                    // Capacities also reads YAML without the --- lines.
+                    Some(first) => first.split_once(':').is_some_and(|(key, _)| {
+                        !key.is_empty() && !key.contains(char::is_whitespace)
+                    }),
+                    None => false,
+                };
+                if !valid {
+                    return Err(
+                        "Enter YAML such as “description: New text”, optionally between --- lines"
+                            .into(),
+                    );
                 }
+            }
+            "restoreObject" => {
+                body = json!({"id":self.uuid("objectId")?,"deleteRequested":false});
             }
             "appendBlocks" => {
                 body["id"] = json!(self.uuid("objectId")?);
@@ -464,6 +551,15 @@ fn build(op: &Operation, inputs: Inputs<'_>) -> Result<Prepared, String> {
     let mut req = request(op);
     let mut url = Url::parse(&req.url).map_err(|_| "Invalid Capacities route")?;
     let mut deletion = None;
+    let mut resolve = None;
+    let key = if op.write && op.keyed() {
+        inputs.text("retryKey")?
+    } else {
+        String::new()
+    };
+    if key.len() > 255 || !key.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("use at most 255 visible ASCII characters for the idempotency key".into());
+    }
     match op.name {
         "getSpace" | "getStructures" => {}
         "getObject" | "getMarkdown" => {
@@ -485,29 +581,47 @@ fn build(op: &Operation, inputs: Inputs<'_>) -> Result<Prepared, String> {
                 .append_pair("blockId", &inputs.uuid("blockId")?.to_string());
         }
         name if name.starts_with("list") => inputs.list(name, &mut url)?,
-        name => {
-            let body = serde_json::to_vec(&inputs.body(name)?).map_err(|_| "Invalid JSON body")?;
-            if body.len() > 2 * 1024 * 1024 {
-                return Err("Capacities JSON exceeds 2 MiB".into());
+        "createTask" | "updateTask" => {
+            let update = op.name == "updateTask";
+            let mut body = if update {
+                json!({"id":inputs.uuid("objectId")?})
+            } else {
+                json!({"structureId":"RootTask"})
+            };
+            let props = inputs.task(update)?;
+            if properties::plain(&props) {
+                resolve = Some("RootTask".into());
+            } else {
+                payload::properties(&props)?;
             }
-            req.headers
-                .push(("Content-Type".into(), "application/json".into()));
-            req.body = Some(body);
+            body["properties"] = props;
+            send_json(&mut req, &body)?;
+        }
+        name => {
+            let body = inputs.body(name)?;
+            if properties::plain(&body["properties"]) {
+                let structure = match body["structureId"].as_str() {
+                    Some(id) => id.to_owned(),
+                    None => inputs.text("updateStructure")?.trim().to_owned(),
+                };
+                if structure.is_empty() {
+                    return Err(
+                        "Enter the Structure ID to use property names or plain values".into(),
+                    );
+                }
+                resolve = Some(structure);
+            }
+            send_json(&mut req, &body)?;
         }
     }
-    if op.write && op.method == "POST" {
-        let key = inputs.text("retryKey")?;
-        if key.len() > 255 || !key.bytes().all(|b| b.is_ascii_graphic()) {
-            return Err("use at most 255 visible ASCII characters for the idempotency key".into());
-        }
-        if !key.is_empty() {
-            req.headers.push(("Idempotency-Key".into(), key));
-        }
+    if !key.is_empty() {
+        req.headers.push(("Idempotency-Key".into(), key));
     }
     req.url = url.into();
     Ok(Prepared {
         request: req,
         deletion,
         browse: None,
+        resolve,
     })
 }

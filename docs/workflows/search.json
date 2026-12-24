@@ -1,0 +1,77 @@
+{
+  "format": 1,
+  "variables": {},
+  "flows": [
+    {
+      "key": "0cfa0445-6af6-5f18-8e30-c431a528e104",
+      "name": "Capacities · search",
+      "credentials": [
+        {
+          "type": "plugin:e7baa0586eedb291a4e19746b132603b4a0e6437681bcdc7e5bf0d8061c51566",
+          "name": "Capacities account"
+        }
+      ],
+      "settings": {
+        "tags": [
+          "capacities-example"
+        ]
+      },
+      "definition": {
+        "edges": [
+          {
+            "from": "start",
+            "to": "search-for"
+          },
+          {
+            "from": "search-for",
+            "to": "search"
+          }
+        ],
+        "nodes": [
+          {
+            "id": "start",
+            "type": "trigger.start",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "config": {}
+          },
+          {
+            "id": "search-for",
+            "type": "core.set",
+            "position": {
+              "x": 270,
+              "y": 0
+            },
+            "config": {
+              "keepOnlySet": true,
+              "assignments": [
+                {
+                  "name": "query",
+                  "value": "project"
+                }
+              ]
+            }
+          },
+          {
+            "id": "search",
+            "type": "tenantpkg.capacities.capacities.api@2.0.0:023775a0c2bcac35f762ca1445da0e23ef89ed1a3bd857555e89b78e2600af51",
+            "position": {
+              "x": 540,
+              "y": 0
+            },
+            "config": {
+              "resource": "objects",
+              "operation": "searchObjects",
+              "credential": "rustmation:credential:0",
+              "query": "{{ $json.query }}",
+              "structureIds": "[\"RootPage\",\"RootTask\"]",
+              "limit": 20
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

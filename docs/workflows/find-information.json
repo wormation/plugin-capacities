@@ -1,0 +1,119 @@
+{
+  "format": 1,
+  "variables": {},
+  "flows": [
+    {
+      "key": "8c8ebfdf-39f4-5414-ab29-b8c63bd05676",
+      "name": "Capacities · find information",
+      "credentials": [
+        {
+          "type": "plugin:e7baa0586eedb291a4e19746b132603b4a0e6437681bcdc7e5bf0d8061c51566",
+          "name": "Capacities account"
+        }
+      ],
+      "settings": {
+        "tags": [
+          "capacities-example"
+        ]
+      },
+      "definition": {
+        "edges": [
+          {
+            "from": "start",
+            "to": "question"
+          },
+          {
+            "from": "question",
+            "to": "search"
+          },
+          {
+            "from": "search",
+            "to": "read"
+          },
+          {
+            "from": "read",
+            "to": "result"
+          }
+        ],
+        "nodes": [
+          {
+            "id": "start",
+            "type": "trigger.start",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "config": {}
+          },
+          {
+            "id": "question",
+            "type": "core.set",
+            "position": {
+              "x": 270,
+              "y": 0
+            },
+            "config": {
+              "keepOnlySet": true,
+              "assignments": [
+                {
+                  "name": "query",
+                  "value": "How do we onboard new customers?"
+                }
+              ]
+            }
+          },
+          {
+            "id": "search",
+            "type": "tenantpkg.capacities.capacities.api@2.0.0:023775a0c2bcac35f762ca1445da0e23ef89ed1a3bd857555e89b78e2600af51",
+            "position": {
+              "x": 540,
+              "y": 0
+            },
+            "config": {
+              "resource": "objects",
+              "operation": "searchObjects",
+              "credential": "rustmation:credential:0",
+              "query": "{{ $json.query }}",
+              "limit": 5
+            }
+          },
+          {
+            "id": "read",
+            "type": "tenantpkg.capacities.capacities.api@2.0.0:023775a0c2bcac35f762ca1445da0e23ef89ed1a3bd857555e89b78e2600af51",
+            "position": {
+              "x": 810,
+              "y": 0
+            },
+            "config": {
+              "resource": "objects",
+              "operation": "getMarkdown",
+              "credential": "rustmation:credential:0",
+              "objectId": "{{ $json.id }}"
+            }
+          },
+          {
+            "id": "result",
+            "type": "core.set",
+            "position": {
+              "x": 1080,
+              "y": 0
+            },
+            "config": {
+              "keepOnlySet": true,
+              "assignments": [
+                {
+                  "name": "title",
+                  "value": "{{ $('search').item.title }}"
+                },
+                {
+                  "name": "markdown",
+                  "value": "{{ $json.markdown }}"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

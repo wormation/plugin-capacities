@@ -1,6 +1,6 @@
 use super::*;
 
-fn parse(reply: &HttpResponse) -> Option<Value> {
+pub fn parse(reply: &HttpResponse) -> Option<Value> {
     if reply.body.len() > RESPONSE_LIMIT {
         return None;
     }
@@ -17,20 +17,83 @@ pub fn summary(row: &Value) -> bool {
         && row["title"].is_string()
 }
 
-pub fn check_status(status: u16, operation: &str) -> Result<(), String> {
-    match status {
-        200..=299 => Ok(()),
-        401 | 403 => Err(format!(
-            "Capacities denied {operation} (HTTP {status}); check the token's space and read/write scopes"
-        )),
-        429 => Err(format!(
-            "Capacities rate limit reached during {operation} (HTTP 429); wait before trying again"
-        )),
-        503 => Err(format!(
-            "Capacities {operation} returned HTTP 503; an earlier request may still be running. Verify before retrying."
-        )),
-        _ => Err(format!("Capacities {operation} returned HTTP {status}")),
+/// Provider text for people: one line, without control characters.
+pub fn line(s: &str, max: usize) -> String {
+    let words: Vec<_> = s
+        .split(|c: char| c.is_whitespace() || c.is_control() || c == '✖')
+        .filter(|w| !w.is_empty())
+        .collect();
+    let s = words.join(" ");
+    match s.char_indices().nth(max) {
+        Some((end, _)) => format!("{}…", &s[..end]),
+        None => s,
     }
+}
+
+/// `RateLimit: limit=5, remaining=0, reset=43`
+fn reset(reply: &HttpResponse) -> Option<u32> {
+    let (_, value) = reply
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("ratelimit"))?;
+    value
+        .split([',', ';'])
+        .find_map(|part| part.trim().strip_prefix("reset="))?
+        .parse()
+        .ok()
+}
+
+pub fn check_status(reply: &HttpResponse, operation: &str) -> Result<(), String> {
+    let status = reply.status;
+    if (200..=299).contains(&status) {
+        return Ok(());
+    }
+    let error = parse(reply).unwrap_or_default();
+    // Capacities documents these messages as feedback for the user.
+    let reason = error["message"]
+        .as_str()
+        .map(|s| line(s, 300))
+        .filter(|s| !s.is_empty())
+        .map(|s| format!(": {s}"))
+        .unwrap_or_default();
+    Err(match status {
+        401 => format!(
+            "Capacities denied {operation} (HTTP 401); the token is invalid or was revoked. Create one in Capacities under Settings → Capacities API"
+        ),
+        403 if error["code"] == "objectCreationQuotaReached" => format!(
+            "Capacities denied {operation} (HTTP 403); your account reached its quota for objects created through the API"
+        ),
+        403 => {
+            let missing: Vec<_> = error["details"]["missingScopes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            if missing.is_empty() {
+                format!(
+                    "Capacities denied {operation} (HTTP 403); check the token's space and read/write scopes{reason}"
+                )
+            } else {
+                format!(
+                    "Capacities denied {operation} (HTTP 403); the token lacks {}",
+                    line(&missing.join(", "), 100)
+                )
+            }
+        }
+        404 => format!(
+            "Capacities {operation} found nothing (HTTP 404); check the ID and that the token belongs to its space{reason}"
+        ),
+        400 | 413 => format!("Capacities rejected {operation} (HTTP {status}){reason}"),
+        429 => format!(
+            "Capacities rate limit reached during {operation} (HTTP 429); {} before trying again",
+            reset(reply).map_or("wait".into(), |s| format!("wait {s} seconds"))
+        ),
+        503 => format!(
+            "Capacities {operation} returned HTTP 503; an earlier request may still be running. Verify before retrying."
+        ),
+        _ => format!("Capacities {operation} returned HTTP {status}"),
+    })
 }
 
 pub fn page(data: &Value) -> Result<(), String> {
@@ -43,38 +106,35 @@ pub fn page(data: &Value) -> Result<(), String> {
 
 pub fn map(
     op: &fields::Operation,
-    keep_page: bool,
+    config: &Value,
     space: Option<Uuid>,
     deletion: Option<(Uuid, bool)>,
     browser: Option<browse::Browser>,
     reply: &HttpResponse,
 ) -> Result<Vec<Value>, String> {
-    if op.name == "createObject" && matches!(reply.status, 400 | 404 | 422) {
-        return Err(format!(
-            "Capacities rejected object creation (HTTP {}); check that the Capacities structure supports Markdown and belongs to the selected space",
-            reply.status
-        ));
+    if op.name == "createObject" && reply.status == 422 {
+        return Err(
+            "Capacities rejected object creation (HTTP 422); check that the object type supports Markdown".into(),
+        );
     }
-    check_status(reply.status, &op.title())?;
-    if let Some(space) = space {
-        if let Some((id, hard)) = deletion {
-            return Ok(vec![
-                json!({"spaceId":space,"id":id,"status":if hard {"deleted"}else{"trashed"}}),
-            ]);
+    check_status(reply, &op.title())?;
+    let receipt = |mut row: Value| {
+        if let Some(space) = space {
+            row["spaceId"] = json!(space);
         }
-        match op.name {
-            "appendDailyNote" => {
-                return Ok(vec![json!({"spaceId":space,"status":"accepted"})]);
-            }
-            "createObject" | "saveWebLink" => {
-                return Ok(vec![
-                    json!({"spaceId":space,"id":id(reply).ok_or(UNCERTAIN)?}),
-                ]);
-            }
-            _ => {}
-        }
+        Ok(vec![row])
+    };
+    if let Some((id, hard)) = deletion {
+        return receipt(json!({"id":id,"status":if hard {"deleted"} else {"trashed"}}));
     }
-    let invalid = if space.is_some() {
+    match op.name {
+        "appendDailyNote" => return receipt(json!({"status":"accepted"})),
+        "createObject" | "saveWebLink" => {
+            return receipt(json!({"id":id(reply).ok_or(UNCERTAIN)?}));
+        }
+        _ => {}
+    }
+    let invalid = if op.write {
         UNCERTAIN
     } else {
         "Invalid or oversized Capacities response"
@@ -101,7 +161,7 @@ pub fn map(
             .and_then(Value::as_array_mut)
             .filter(|rows| rows.iter().all(valid))
             .ok_or(invalid)?;
-        if !keep_page {
+        if config["keepPage"] != true {
             return Ok(std::mem::take(rows));
         }
         return Ok(vec![data]);
@@ -122,6 +182,9 @@ pub fn map(
     };
     if !valid {
         return Err(invalid.into());
+    }
+    if op.resource == "tasks" || (op.simple() && config["simple"] == true) {
+        properties::simplify(&mut data);
     }
     Ok(vec![data])
 }

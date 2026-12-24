@@ -1,0 +1,79 @@
+{
+  "format": 1,
+  "variables": {},
+  "flows": [
+    {
+      "key": "8a28ea2e-5feb-567e-8f6c-1c71ffef1b37",
+      "name": "Capacities · list objects",
+      "credentials": [
+        {
+          "type": "plugin:e7baa0586eedb291a4e19746b132603b4a0e6437681bcdc7e5bf0d8061c51566",
+          "name": "Capacities account"
+        }
+      ],
+      "settings": {
+        "tags": [
+          "capacities-example"
+        ]
+      },
+      "definition": {
+        "edges": [
+          {
+            "from": "start",
+            "to": "list"
+          },
+          {
+            "from": "list",
+            "to": "fields"
+          }
+        ],
+        "nodes": [
+          {
+            "id": "start",
+            "type": "trigger.start",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "config": {}
+          },
+          {
+            "id": "list",
+            "type": "tenantpkg.capacities.capacities.api@2.0.0:023775a0c2bcac35f762ca1445da0e23ef89ed1a3bd857555e89b78e2600af51",
+            "position": {
+              "x": 270,
+              "y": 0
+            },
+            "config": {
+              "resource": "objects",
+              "operation": "listByStructure",
+              "credential": "rustmation:credential:0",
+              "structureId": "RootPage"
+            }
+          },
+          {
+            "id": "fields",
+            "type": "core.set",
+            "position": {
+              "x": 540,
+              "y": 0
+            },
+            "config": {
+              "keepOnlySet": true,
+              "assignments": [
+                {
+                  "name": "id",
+                  "value": "{{ $json.id }}"
+                },
+                {
+                  "name": "title",
+                  "value": "{{ $json.title }}"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -47,6 +47,15 @@ pub fn structure(s: &str) -> bool {
         )
 }
 
+/// An object ID, or the reference that Capacities copies: capacities://SPACE/OBJECT
+pub fn reference(s: &str) -> Option<Uuid> {
+    let s = s.trim();
+    match s.strip_prefix("capacities://") {
+        Some(path) => parse_uuid(path.split('/').nth(1)?.split(['?', '#']).next()?),
+        None => parse_uuid(s),
+    }
+}
+
 fn nullable_text(v: &Value) -> bool {
     v.is_null() || v.is_string()
 }
@@ -102,7 +111,7 @@ fn tokens(value: &Value) -> bool {
     })
 }
 
-fn property(v: &Value) -> bool {
+pub fn property(v: &Value) -> bool {
     let Some(kind) = v["type"].as_str() else {
         return false;
     };
@@ -113,10 +122,10 @@ fn property(v: &Value) -> bool {
         "number" => value.is_some_and(|v| v.is_number() || v.is_null()),
         "boolean" => value.is_some_and(|v| v.is_boolean() || v.is_null()),
         "date" => date(data),
-        "label" => data.as_array().is_some_and(|a| {
-            a.iter()
-                .all(|v| v["id"].is_string() && v["name"].is_string())
-        }),
+        // Options are matched by ID. Capacities ignores the name.
+        "label" => data
+            .as_array()
+            .is_some_and(|a| a.iter().all(|v| v["id"].is_string())),
         "entity" => data.as_array().is_some_and(|a| {
             a.iter()
                 .all(|v| v["id"].as_str().is_some_and(|s| !s.is_empty()))

@@ -4,6 +4,7 @@ Each part uses its own disposable tenant, so parts can run at the same time:
   api         example flows, all routes, MCP, rejected settings and revocation
   operations  all operations send the same requests and items as 1.0.0
   failures    limits, partial failures and lost replies match 1.0.0
+  examples    import and run every workflow in docs/workflows
   migrate     credential reuse, replaced 1.0.0 nodes and rollback without replay
 """
 import argparse
@@ -53,7 +54,9 @@ WRITES = {
     "appendDailyNote": ("dailyNotes", {"markdown": "Today", "retryKey": "daily"}),
     "saveWebLink": ("webLinks", {"url": "https://example.test/", "title": "Example"}),
 }
-RESOURCE = {name: resource for name, (resource, _) in (READS | WRITES).items()}
+# Added in 2.0.0, so there is no 1.0.0 behavior to compare.
+ADDED = {"restoreObject": "objects", "createTask": "tasks", "updateTask": "tasks"}
+RESOURCE = {name: resource for name, (resource, _) in (READS | WRITES).items()} | ADDED
 MATCHES = [{"id": OBJECT, "title": "Note", "structureId": "RootPage"},
            {"id": "efc97474-d438-47fb-99ab-5ed3a56e2b89", "title": "Another", "structureId": "RootPage"}]
 CANDIDATE = tomllib.loads(Path("manifest.toml").read_text())["version"]
@@ -185,7 +188,11 @@ def provider(calls, state):
         if mode == "lost":
             return None, None
         if mode == "rate":
-            return 429, {"message": TOKEN}
+            return 429, {"message": TOKEN}, {"RateLimit": "limit=30, remaining=0, reset=43"}
+        if mode == "invalid":  # The worker removes the account's secret from replies.
+            return 400, {"code": "cap_invalid_input", "message": f"✖ Too long\n  → at title {TOKEN}"}
+        if mode == "scope":
+            return 403, {"code": "cap_scope_insufficient", "details": {"missingScopes": ["api:write"]}}
         if mode == "missing":
             return 201, {"properties": {"echo": TOKEN}}
         if route == "/space/structures":
@@ -297,6 +304,39 @@ def check_routes(api, call, calls, kind, credential):
     print("All 20 routes and five Browse targets passed with one request per item")
 
 
+def check_additions(api, call, calls, state, kind, credential):
+    """Settings that 1.0.0 did not have. They work without a space ID."""
+    def run(operation, items=({},), **settings):
+        calls.clear()
+        config = dict(resource=RESOURCE[operation], operation=operation, credential=credential, **settings)
+        out = api.run(call, kind, config, list(items))
+        assert TOKEN not in json.dumps(out)
+        return out, json.loads(out.get("itemsJson") or "[]"), [(m, path) for m, path, *_ in calls]
+
+    out, rows, sent = run("appendDailyNote", markdown="Hi")
+    assert rows == [{"status": "accepted"}] and sent == [("POST", "/blocks/daily-note/append")]
+    link = f"capacities://{SPACE}/{OBJECT}"
+    out, rows, sent = run("restoreObject", objectId=link)
+    assert sent == [("PATCH", "/object")] and calls[0][3] == {"id": OBJECT, "deleteRequested": False}
+    out, rows, sent = run("createStructuredObject", [{}] * 16, structureId="RootPage",
+                          properties='{"Title": "Plain"}')
+    assert len(rows) == 16 and sent == [("GET", "/space/structures")] + [("POST", "/object")] * 16
+    assert calls[1][3]["properties"] == {"title": {"type": "title", "title": {"value": "Plain"}}}
+    out, rows, sent = run("createStructuredObject", structureId="RootPage", properties='{"Titel": "Plain"}')
+    assert out["status"] == "failed" and "Available: Title" in out["error"] and len(sent) == 1
+    out, rows, sent = run("updateTask", [{}] * 17, objectId=link, taskTitle="Plain", spaceId=SPACE)
+    assert len(rows) == 17 and sent == [("GET", "/space")] + [("PATCH", "/object")] * 17
+    out, rows, sent = run("updateObject", objectId=OBJECT, updateStructure="RootPage", spaceId=SPACE,
+                          properties='{"Title": "Plain"}')
+    assert "Leave Space ID empty" in out["error"] and sent == [("GET", "/space")]
+    for mode, hint in {"invalid": "Too long → at title", "rate": "wait 43 seconds", "scope": "lacks api:write"}.items():
+        state["mode"] = mode
+        out, rows, sent = run("saveWebLink", url="https://example.test")
+        assert out["status"] == "failed" and hint in out["error"], out
+    state["mode"] = "ok"
+    print("Optional space, references, plain properties, tasks and error reasons passed")
+
+
 def check_rejections(api, call, calls, kind, credential, activation):
     """Direct API submissions bypass the editor. None may reach Capacities."""
     append = dict(resource="dailyNotes", operation="appendDailyNote", spaceId=SPACE)
@@ -308,7 +348,8 @@ def check_rejections(api, call, calls, kind, credential, activation):
         "unknown resource": dict(resource="media", credential=credential),
         "non-string resource": dict(resource=["space"], credential=credential),
         "selector expression": {"credential": credential, "$expressions": {"operation": "{{ $json.op }}"}},
-        "missing space": dict(resource="dailyNotes", operation="appendDailyNote", credential=credential),
+        "invalid space": dict(append, spaceId="Work", credential=credential),
+        "task without title": dict(resource="tasks", operation="createTask", credential=credential),
         "unconfirmed deletion": dict(resource="objects", operation="deleteObject", spaceId=SPACE,
                                      objectId=OBJECT, credential=credential),
     }.items():
@@ -375,6 +416,7 @@ def check_api(api, bundle, output, marketplace, _):
         print("Imported, saved and reopened daily note flow wrote 16 items after one space check")
         check_browser(call, browser, account)
         check_routes(api, call, calls, kind, account)
+        check_additions(api, call, calls, state, kind, account)
         check_rejections(api, call, calls, kind, account, activation)
         if output:
             output.write_text(json.dumps(draft, indent=2) + "\n")
@@ -524,21 +566,136 @@ def check_migrate(api, bundle, output, marketplace, previous):
         print("Rollback to 1.0.0 restored the draft without a request")
 
 
-PARTS = {"api": check_api, "operations": check_operations, "failures": check_failures, "migrate": check_migrate}
+TASK, PAGE = "0b1f7a52-6d3c-4c8e-8a51-2f0e9d4c7b10", "5e9c2d14-7a8b-4f36-9c02-b3d1e6f5a720"
+LIBRARY = [
+    {"id": TASK, "title": 'Prepare the "beta" notes', "structureId": "RootTask"},
+    {"id": PAGE, "title": "Project Alpha", "structureId": "RootPage"},
+    {"id": OBJECT, "title": "Project Alpha kickoff", "structureId": "RootPage"},
+]
+STATUS = {"id": "status", "name": "Status", "type": "label", "writable": True, "multiple": False,
+          "labelSet": [{"id": "not-started", "name": "Not started"}, {"id": "done", "name": "Done"}]}
+TITLE = {"id": "title", "name": "", "type": "title", "writable": True}
+DATE = {"id": "date", "name": "Date", "type": "date", "writable": True}
+
+
+def library(calls):
+    """Answer lookups from LIBRARY and leave the other routes to provider()."""
+    default = provider(calls, {"mode": "ok"})
+
+    def respond(method, path, headers, raw):
+        status, reply = default(method, path, headers, raw)
+        url, body = urlsplit(path), calls[-1][3]
+        params = parse_qs(url.query)
+        if url.path == "/objects/search":
+            kinds = body.get("structureIds")
+            # Like Capacities, also return near matches, not only exact titles.
+            return 200, {"results": [row for row in LIBRARY if not kinds or row["structureId"] in kinds]}
+        if url.path == "/objects/structure":
+            rows = [row for row in LIBRARY if [row["structureId"]] == params["id"]]
+            return 200, {"results": rows, "hasMore": False, "nextCursor": None}
+        if url.path == "/space/structures":
+            return 200, {"structures": [
+                {"id": "RootPage", "title": "Page", "propertyDefinitions": [], "collections": []},
+                {"id": "RootTask", "title": "Task", "propertyDefinitions": [TITLE, STATUS, DATE], "collections": []}]}
+        if url.path == "/object/markdown" and method == "GET":
+            return 200, {"id": params["id"][0], "structureId": "RootPage", "markdown": "Text of " + params["id"][0]}
+        if url.path in ("/object", "/object/markdown", "/blocks/append") and body:
+            return status, dict(reply, id=body.get("id", TASK), structureId="RootTask")
+        return status, reply
+    return respond
+
+
+def check_examples(api, bundle, output, marketplace, previous):
+    """Values in the first Edit Fields node -> requests after the space check, and items."""
+    label = {"status": {"type": "label", "label": [{"id": "done", "name": "Done"}]}}
+    title, pages = LIBRARY[0]["title"], [row for row in LIBRARY if row["structureId"] == "RootPage"]
+    text = [{"title": row["title"], "markdown": "Text of " + row["id"]} for row in LIBRARY]
+    search = ("POST", "/objects/search")
+    cases = {
+        "append-to-daily-note": ({}, [("POST", "/blocks/daily-note/append", {
+            "markdown": "**Idea:** Collect feedback before the next release."})],
+            [{"status": "accepted"}]),
+        "create-task": ({"title": title}, [("GET", "/space/structures", None),
+            ("POST", "/object", {"structureId": "RootTask", "properties": {
+                "title": {"type": "title", "title": {"value": title}},
+                "status": {"type": "label", "label": [{"id": "not-started", "name": "Not started"}]},
+                "date": {"type": "date", "date": {"dateResolution": "day", "start": "2027-01-15"}}}}),
+            ("POST", "/blocks/append", {"id": TASK, "position": {"type": "end"}, "markdown":
+                "- Collect the changes\n- Write a summary\n- Ask for a review"})], TASK),
+        "update-task": ({"title": title}, [
+            (*search, {"query": title, "limit": 50, "structureIds": ["RootTask"]}),
+            ("GET", "/space/structures", None),
+            ("PATCH", "/object", {"id": TASK, "properties": label}),
+            ("POST", "/blocks/append", {"id": TASK, "markdown": "Published on the website.",
+                                        "position": {"type": "end"}})], TASK),
+        "read-object": ({}, [(*search, {"query": "Project Alpha", "limit": 50}),
+            ("GET", f"/object/markdown?id={PAGE}", None)],
+            [{"id": PAGE, "structureId": "RootPage", "markdown": "Text of " + PAGE}]),
+        "list-objects": ({}, [("GET", "/objects/structure?id=RootPage&pageSize=100", None)],
+            [{"id": row["id"], "title": row["title"]} for row in pages]),
+        "find-information": ({}, [(*search, {"query": "How do we onboard new customers?", "limit": 5})] + [
+            ("GET", f"/object/markdown?id={row['id']}", None) for row in LIBRARY], text),
+        "search": ({}, [(*search, {"query": "project", "limit": 20,
+                                  "structureIds": ["RootPage", "RootTask"]})], LIBRARY),
+    }
+    files = {path.stem: path for path in Path("docs/workflows").glob("*.json")}
+    assert files.keys() == cases.keys(), files.keys() ^ cases.keys()
+    guide = Path("docs/workflows/README.md").read_text()
+    calls = []
+    with api.tenant(library(calls)) as call:
+        kinds, recipe, _ = install(api, call, bundle, CANDIDATE, marketplace)
+        kind = kinds["api"]
+        account = create_account(call, recipe)
+        for name, (values, requests, items) in cases.items():
+            assert f"({name}.json)" in guide, name
+            draft = json.loads(files[name].read_text())
+            flow, = draft["flows"]
+            own = [n for n in flow["definition"]["nodes"] if n["type"].startswith("tenantpkg.capacities.")]
+            if output:
+                flow["credentials"][0]["type"] = recipe
+                for node in own:
+                    node["type"] = kind
+                files[name].write_text(json.dumps(draft, indent=2, ensure_ascii=False) + "\n")
+            assert {n["type"] for n in own} == {kind} and flow["credentials"][0]["type"] == recipe, (
+                f"{files[name]} pins another build. Regenerate it with --part examples --export-smoke")
+            assert not any("spaceId" in n["config"] for n in own)
+            flow_id, = call("VersionService/ImportBundle", bundleJson=json.dumps(draft))["flowIds"]
+            saved = call("FlowService/GetFlow", id=flow_id)["flow"]
+            for node in saved["nodes"]:
+                config = json.loads(node.get("configJson") or "{}")
+                if node["type"] == kind:
+                    assert "unresolved credential" in config["credential"]
+                    config["credential"] = account
+                for field in config.get("assignments", []):
+                    field["value"] = values.get(field["name"], field["value"]) if node["id"] in (
+                        "task", "change") else field["value"]
+                node["configJson"] = json.dumps(config)
+            call("FlowService/SaveFlow", flow=saved, expectedDraftVersion=saved["draftVersion"])
+            saved = call("FlowService/GetFlow", id=flow_id)["flow"]
+            calls.clear()
+            rows = receipts(call, saved, own[-1]["id"] if name not in ("list-objects", "find-information")
+                            else saved["nodes"][-1]["id"], [{}])
+            sent = [(m, path, body) for m, path, _, body in calls]
+            assert sent == requests, (name, sent)
+            assert [r["id"] for r in rows] == [items] if isinstance(items, str) else rows == items, (name, rows)
+    print(len(cases), "example workflows imported and ran with the documented requests and items")
+
+
+PARTS = {"api": check_api, "examples": check_examples, "operations": check_operations, "failures": check_failures, "migrate": check_migrate}
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--wormation", type=Path, default=Path("../../wormation"))
     parser.add_argument("--bundle", type=Path)
-    parser.add_argument("--previous-bundle", type=Path, help="Published 1.0.0 bundle, needed for every part except api")
+    parser.add_argument("--previous-bundle", type=Path, help="Published 1.0.0 bundle, needed for operations, failures and migrate")
     parser.add_argument("--part", choices=PARTS, action="append", help="Run only this part. Repeat for several")
     parser.add_argument("--export-smoke", type=Path, help="Write the example flows instead of comparing them")
     parser.add_argument("--marketplace", action="store_true", help="Install the published release from GitHub")
     args = parser.parse_args()
-    parts = args.part or (list(PARTS) if args.previous_bundle else ["api"])
-    if parts != ["api"] and not args.previous_bundle:
-        parser.error("only the api part runs without --previous-bundle")
+    parts = args.part or (list(PARTS) if args.previous_bundle else ["api", "examples"])
+    if not {"api", "examples"}.issuperset(parts) and not args.previous_bundle:
+        parser.error("only the api and examples parts run without --previous-bundle")
     sys.path.insert(0, str(args.wormation.resolve() / "crates/plugin-host/fixtures"))
     import integration
     with tempfile.TemporaryDirectory() as tmp:

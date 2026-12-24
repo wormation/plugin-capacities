@@ -1,0 +1,109 @@
+{
+  "format": 1,
+  "variables": {},
+  "flows": [
+    {
+      "key": "c7d8aedc-2a01-5b91-aecb-bb73163e3218",
+      "name": "Capacities · create a task from Markdown",
+      "credentials": [
+        {
+          "type": "plugin:e7baa0586eedb291a4e19746b132603b4a0e6437681bcdc7e5bf0d8061c51566",
+          "name": "Capacities account"
+        }
+      ],
+      "settings": {
+        "tags": [
+          "capacities-example"
+        ]
+      },
+      "definition": {
+        "edges": [
+          {
+            "from": "start",
+            "to": "task"
+          },
+          {
+            "from": "task",
+            "to": "create"
+          },
+          {
+            "from": "create",
+            "to": "notes"
+          }
+        ],
+        "nodes": [
+          {
+            "id": "start",
+            "type": "trigger.start",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "config": {}
+          },
+          {
+            "id": "task",
+            "type": "core.set",
+            "position": {
+              "x": 270,
+              "y": 0
+            },
+            "config": {
+              "keepOnlySet": true,
+              "assignments": [
+                {
+                  "name": "title",
+                  "value": "Prepare the release notes"
+                },
+                {
+                  "name": "status",
+                  "value": "Not started"
+                },
+                {
+                  "name": "date",
+                  "value": "2027-01-15"
+                },
+                {
+                  "name": "notes",
+                  "value": "- Collect the changes\n- Write a summary\n- Ask for a review"
+                }
+              ]
+            }
+          },
+          {
+            "id": "create",
+            "type": "tenantpkg.capacities.capacities.api@2.0.0:023775a0c2bcac35f762ca1445da0e23ef89ed1a3bd857555e89b78e2600af51",
+            "position": {
+              "x": 540,
+              "y": 0
+            },
+            "config": {
+              "resource": "tasks",
+              "operation": "createTask",
+              "credential": "rustmation:credential:0",
+              "taskTitle": "{{ $json.title }}",
+              "taskStatus": "{{ $json.status }}",
+              "taskDate": "{{ $json.date }}"
+            }
+          },
+          {
+            "id": "notes",
+            "type": "tenantpkg.capacities.capacities.api@2.0.0:023775a0c2bcac35f762ca1445da0e23ef89ed1a3bd857555e89b78e2600af51",
+            "position": {
+              "x": 810,
+              "y": 0
+            },
+            "config": {
+              "resource": "blocks",
+              "operation": "appendBlocks",
+              "credential": "rustmation:credential:0",
+              "objectId": "{{ $json.id }}",
+              "markdown": "{{ $('task').item.notes }}"
+            },
+            "name": "Add notes"
+          }
+        ]
+      }
+    }
+  ]
+}

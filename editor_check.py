@@ -59,11 +59,18 @@ def choose(page, name, query, label):
     field.press("Enter")
     search = page.get_by_label(f"Search {name}", exact=True)
     expect(search).to_be_focused()
-    search.fill(query)
     option = page.get_by_role("option")
+    # An opening list clears its search once, which can remove text typed right away.
+    for _ in range(3):
+        search.fill(query)
+        page.wait_for_timeout(100)
+        if search.input_value() == query:
+            break
     expect(option).to_have_count(1)
     expect(option).to_have_text(label)
     search.press("ArrowDown")
+    # The highlight follows the filter a moment later. Enter picks what is highlighted.
+    expect(option).to_have_attribute("data-highlighted", "")
     search.press("Enter")
     expect(field).to_have_text(label)
     # A closing list still holds options. Wait before the next search.
@@ -114,7 +121,7 @@ def verify(page, url, flow, name):
 
     hard, permanent = page.locator("#edit-hardDelete"), page.locator("#edit-confirmPermanent")
     confirm = page.locator("#edit-confirmDeleteObject")
-    choose(page, "Operation", "trash", "Delete")
+    choose(page, "Operation", "remove", "Delete")
     expect(space).to_have_value(parity.SPACE)
     expect(permanent).to_have_count(0)
     for box in (confirm, hard, permanent):
@@ -123,13 +130,17 @@ def verify(page, url, flow, name):
         expect(box).to_be_checked()
     choose(page, "Operation", "backlinks", "List Backlinks")
     expect(confirm).to_have_count(0)
-    choose(page, "Operation", "trash", "Delete")
+    choose(page, "Operation", "remove", "Delete")
     expect(confirm).not_to_be_checked()
     expect(hard).not_to_be_checked()
     expect(permanent).to_have_count(0)
     hard.click()
     expect(permanent).not_to_be_checked()
 
+    choose(page, "Resource", "tasks", "Tasks")
+    choose(page, "Operation", "complete", "Update Task")
+    for key in ("objectId", "taskTitle", "taskStatus", "taskDate"):
+        expect(page.locator("#edit-" + key)).to_be_visible()
     choose(page, "Resource", "space", "Space")
     choose(page, "Operation", "space ID", "Get Space")
     expect(keep).to_have_count(0)

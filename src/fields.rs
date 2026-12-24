@@ -12,6 +12,19 @@ pub struct Operation {
 }
 
 impl Operation {
+    /// Returns an object whose properties can be flattened.
+    pub fn simple(&self) -> bool {
+        matches!(
+            self.name,
+            "getObject" | "createStructuredObject" | "updateObject" | "restoreObject"
+        )
+    }
+
+    /// Capacities accepts an idempotency key on new content.
+    pub fn keyed(&self) -> bool {
+        self.write && self.method == "POST"
+    }
+
     /// The key of a returned list. Each entry becomes an item.
     pub fn rows(&self) -> Option<&'static str> {
         match self.name {
@@ -36,6 +49,7 @@ impl Operation {
 pub const RESOURCES: &[(&str, &str)] = &[
     ("space", "Space"),
     ("objects", "Objects"),
+    ("tasks", "Tasks"),
     ("blocks", "Blocks"),
     ("dailyNotes", "Daily notes"),
     ("webLinks", "Web links"),
@@ -71,6 +85,9 @@ pub const OPERATIONS: &[Operation] = operations! {
     WRITE objects updateObject "Update" "PATCH" "/object" ["edit", "structured"];
     WRITE objects updateFromMarkdown "Update Properties from Markdown" "PATCH" "/object/markdown" ["edit", "frontmatter"];
     WRITE objects deleteObject "Delete" "DELETE" "/object" ["trash", "remove"];
+    WRITE objects restoreObject "Restore from Trash" "PATCH" "/object" ["undelete", "recover"];
+    WRITE tasks createTask "Create Task" "POST" "/object" ["add", "todo", "new task"];
+    WRITE tasks updateTask "Update Task" "PATCH" "/object" ["complete", "done", "status"];
     WRITE blocks appendBlocks "Append to Object" "POST" "/blocks/append" ["add", "content", "insert"];
     WRITE blocks updateBlock "Replace" "PATCH" "/blocks/block" ["edit", "update"];
     WRITE blocks deleteBlock "Delete with Children" "DELETE" "/block" ["remove"];
@@ -163,15 +180,15 @@ fn lookup_hint(target: &str) -> String {
     )
 }
 
-const OBJECT_HINT: &str = "In a separate Capacities node, set Resource to “Space” and Operation to “Browse by Name or ID”, choose Objects and search by name. Copy the ID or map {{ $json.id }} after selecting one match.";
+const OBJECT_HINT: &str = "Enter the ID or a reference copied in Capacities with ⋯ → Copy object reference. In a separate Capacities node, set Resource to “Space” and Operation to “Browse by Name or ID”, choose Objects and search by name. Copy the ID or map {{ $json.id }} after selecting one match.";
 
 /// Inputs that several resources share.
 fn identifiers() -> [Value; 3] {
     [
         field(
-            Field::identifier("spaceId", "Space ID")
+            Field::text("spaceId", "Space ID (optional)")
                 .runtime_expression(false)
-                .description("Run Space → Get Space in a separate Capacities node to find the UUID for this token."),
+                .description("Safeguard against using the wrong account. If set, nothing is written unless the token belongs to this space. Space → Get Space shows the ID."),
             &names(|op| op.write),
         ),
         field(
@@ -195,6 +212,8 @@ fn identifiers() -> [Value; 3] {
                 "updateBlock",
                 "deleteObject",
                 "deleteBlock",
+                "restoreObject",
+                "updateTask",
             ],
         ),
     ]
@@ -213,6 +232,9 @@ fn reads() -> Vec<Value> {
     keep_page["description"] = json!(
         "By default each result becomes its own item. Enable to get the original JSON in one item, including empty lists, nextCursor and hasMore."
     );
+    let mut simple = switch("simple", "Simple output", &names(Operation::simple));
+    simple["description"] =
+        json!("Return one plain value per property, such as \"status\": \"Done\".");
     vec![
         field(
             Field::select(
@@ -279,12 +301,12 @@ fn reads() -> Vec<Value> {
             &["listByTime"],
         ),
         field(
-            Field::text("from", "From (UTC)").templates().placeholder("2026-01-01T00:00:00Z")
-                .description("Supply at least one UTC time boundary."),
+            Field::text("from", "From").templates().placeholder("2027-01-01")
+                .description("Enter From, To or both. Use a date (UTC) or a time with Z or an offset."),
             &["listByTime"],
         ),
         field(
-            Field::text("to", "To (UTC)").templates().placeholder("2026-02-01T00:00:00Z"),
+            Field::text("to", "To").templates().placeholder("2027-01-31"),
             &["listByTime"],
         ),
         data(
@@ -305,6 +327,7 @@ fn reads() -> Vec<Value> {
             &pages,
         ),
         keep_page,
+        simple,
     ]
 }
 
@@ -336,9 +359,30 @@ fn writes() -> Vec<Value> {
     );
     blocks["showIf"]["contentFormat"] = json!(["blocks"]);
     let markdown = field(Field::multiline("markdown","Markdown").templates()
-        .description("Defaults to the input markdown except for links. Ignored in Blocks mode. Property updates only use YAML frontmatter."),
+        .description("Defaults to the input markdown except for links. Ignored in Blocks mode. Property updates only use YAML, such as “tags: Work, Research”."),
         &["appendDailyNote","createObject","saveWebLink","appendBlocks","updateFromMarkdown"]);
+    let tasks = ["createTask", "updateTask"];
     vec![
+        field(
+            Field::text("taskTitle", "Title")
+                .templates()
+                .description("Required for a new task. Leave empty to keep the current title."),
+            &tasks,
+        ),
+        field(
+            Field::text("taskStatus", "Status")
+                .templates()
+                .placeholder("Done")
+                .description("Name or ID of a status in your space, such as Done. Leave Space ID empty to use it."),
+            &tasks,
+        ),
+        field(
+            Field::text("taskDate", "Date")
+                .templates()
+                .placeholder("2027-01-15")
+                .description("A day, or a time such as 2027-01-15T09:00:00+01:00."),
+            &tasks,
+        ),
         field(
             Field::identifier("blockId", "Block ID").templates(),
             &["updateBlock", "deleteBlock"],
@@ -407,11 +451,18 @@ fn writes() -> Vec<Value> {
             &structured,
             "Array of collection UUIDs. An empty array resets to the default collection.",
         ),
+        field(
+            Field::text("updateStructure", "Structure ID (optional)")
+                .templates()
+                .placeholder("RootPage")
+                .description("Object type to update. Needed only for property names or plain values."),
+            &["updateObject"],
+        ),
         data(
             "properties",
             "Properties",
-            &structured,
-            "Writable property values keyed by property definition ID.",
+            &["createStructuredObject", "updateObject", "createTask", "updateTask"],
+            "Names or IDs with plain values, such as {\"Status\": \"Done\", \"Due date\": \"2027-01-15\"}. null clears a value. Typed API values also work. With a Space ID, only typed values work.",
         ),
         data(
             "propertyBlocks",
@@ -447,7 +498,7 @@ fn writes() -> Vec<Value> {
                 .description(
                     "Use a distinct stable key per write. Capacities retains it for 24 hours.",
                 ),
-            &names(|op| op.write && op.method == "POST"),
+            &names(Operation::keyed),
         ),
     ]
 }

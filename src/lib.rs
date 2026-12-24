@@ -8,8 +8,10 @@ use wormation_plugin_sdk::guest_v3::{
 };
 
 mod browse;
+mod definitions;
 mod fields;
 mod payload;
+mod properties;
 mod request;
 mod response;
 #[cfg(test)]
@@ -34,6 +36,7 @@ fn exhausted() -> NodeError {
         "Capacities output limit reached. Use smaller batches; check earlier writes before restarting".into(),
     )
 }
+const ONE_CHECK: &str = "Property names, option names and plain values can't be combined with the Space ID check. Leave Space ID empty or use typed values";
 const UNCERTAIN: &str = "Check the space before repeating the write";
 
 // Protocol 0.3 reuses a single guest instance across windows of one execution.
@@ -74,6 +77,7 @@ impl guest::exports::wormation::node::node::Guest for Capacities {
         }
         let window = Window {
             offset: batch.offset,
+            total: batch.total,
             collect: ctx.collect_item_errors,
         };
         REMAINING
@@ -96,6 +100,7 @@ guest::export_v3!(Capacities with_types_in guest);
 
 struct Window {
     offset: u32,
+    total: u32,
     collect: bool,
 }
 
@@ -112,14 +117,14 @@ impl Window {
         let space = request::validate(config, op).map_err(NodeError::Config)?;
         if self.offset == 0 {
             budget.set(OUTPUT_LIMIT);
+            definitions::forget();
             if let Some(expected) = space {
                 let lookup = send(request::lookup()).map_err(|_| {
                     NodeError::Execution(
                         "Space lookup failed; check the credential and destination grant".into(),
                     )
                 })?;
-                response::check_status(lookup.status, "space lookup")
-                    .map_err(NodeError::Execution)?;
+                response::check_status(&lookup, "space lookup").map_err(NodeError::Execution)?;
                 if response::id(&lookup) != Some(expected) {
                     return Err(NodeError::Execution(
                         "The Capacities token does not have access to the selected space".into(),
@@ -127,7 +132,6 @@ impl Window {
                 }
             }
         }
-        let keep_page = config["keepPage"] == true;
         let mut output = Vec::with_capacity(items.len());
         for (index, item) in items.iter().enumerate() {
             let origin = Source {
@@ -136,13 +140,23 @@ impl Window {
             };
             // Reserve a full reply before dispatch, including for non-idempotent writes.
             let mut remaining = budget.get();
-            if remaining.bytes < RESPONSE_LIMIT || (space.is_some() && remaining.items == 0) {
+            if remaining.bytes < RESPONSE_LIMIT || (op.write && remaining.items == 0) {
                 return Err(exhausted());
             }
-            let result = request::prepare(config, item, op, |name| render(name, &origin)).and_then(
-                |prepared| {
-                    let reply = send(prepared.request).map_err(|_| {
+            let result =
+                request::prepare(config, item, op, |name| render(name, &origin)).and_then(|p| {
+                    let mut req = p.request;
+                    if let Some(structure) = p.resolve {
                         if space.is_some() {
+                            return Err(ONE_CHECK.into());
+                        }
+                        if self.offset == 0 {
+                            definitions::load(&mut send);
+                        }
+                        definitions::apply(&mut req, &structure)?;
+                    }
+                    let reply = send(req).map_err(|_| {
+                        if op.write {
                             UNCERTAIN.to_string()
                         } else {
                             format!(
@@ -151,16 +165,8 @@ impl Window {
                             )
                         }
                     })?;
-                    response::map(
-                        op,
-                        keep_page,
-                        space,
-                        prepared.deletion,
-                        prepared.browse,
-                        &reply,
-                    )
-                },
-            );
+                    response::map(op, config, space, p.deletion, p.browse, &reply)
+                });
             match result {
                 Ok(rows) => {
                     remaining.items = remaining
@@ -192,6 +198,14 @@ impl Window {
                 }
             }
             budget.set(remaining);
+        }
+        // Later windows have no request to spare, so read the definitions now.
+        if self.offset == 0
+            && space.is_none()
+            && self.total as usize > items.len()
+            && definitions::expected(config, op)
+        {
+            definitions::load(&mut send);
         }
         Ok(output)
     }

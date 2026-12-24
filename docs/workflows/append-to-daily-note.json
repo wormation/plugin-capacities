@@ -1,0 +1,75 @@
+{
+  "format": 1,
+  "variables": {},
+  "flows": [
+    {
+      "key": "f8d3ca7e-7a02-56a1-b942-5c64802cf734",
+      "name": "Capacities · append to the daily note",
+      "credentials": [
+        {
+          "type": "plugin:e7baa0586eedb291a4e19746b132603b4a0e6437681bcdc7e5bf0d8061c51566",
+          "name": "Capacities account"
+        }
+      ],
+      "settings": {
+        "tags": [
+          "capacities-example"
+        ]
+      },
+      "definition": {
+        "edges": [
+          {
+            "from": "start",
+            "to": "note"
+          },
+          {
+            "from": "note",
+            "to": "append"
+          }
+        ],
+        "nodes": [
+          {
+            "id": "start",
+            "type": "trigger.start",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "config": {}
+          },
+          {
+            "id": "note",
+            "type": "core.set",
+            "position": {
+              "x": 270,
+              "y": 0
+            },
+            "config": {
+              "keepOnlySet": true,
+              "assignments": [
+                {
+                  "name": "markdown",
+                  "value": "**Idea:** Collect feedback before the next release."
+                }
+              ]
+            }
+          },
+          {
+            "id": "append",
+            "type": "tenantpkg.capacities.capacities.api@2.0.0:023775a0c2bcac35f762ca1445da0e23ef89ed1a3bd857555e89b78e2600af51",
+            "position": {
+              "x": 540,
+              "y": 0
+            },
+            "config": {
+              "resource": "dailyNotes",
+              "operation": "appendDailyNote",
+              "credential": "rustmation:credential:0",
+              "markdown": "{{ $json.markdown }}"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

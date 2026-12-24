@@ -1,0 +1,125 @@
+{
+  "format": 1,
+  "variables": {},
+  "flows": [
+    {
+      "key": "c08cabe6-c781-5e4a-b572-c2da05337d0a",
+      "name": "Capacities · update a task",
+      "credentials": [
+        {
+          "type": "plugin:e7baa0586eedb291a4e19746b132603b4a0e6437681bcdc7e5bf0d8061c51566",
+          "name": "Capacities account"
+        }
+      ],
+      "settings": {
+        "tags": [
+          "capacities-example"
+        ]
+      },
+      "definition": {
+        "edges": [
+          {
+            "from": "start",
+            "to": "change"
+          },
+          {
+            "from": "change",
+            "to": "find"
+          },
+          {
+            "from": "find",
+            "to": "update"
+          },
+          {
+            "from": "update",
+            "to": "notes"
+          }
+        ],
+        "nodes": [
+          {
+            "id": "start",
+            "type": "trigger.start",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "config": {}
+          },
+          {
+            "id": "change",
+            "type": "core.set",
+            "position": {
+              "x": 270,
+              "y": 0
+            },
+            "config": {
+              "keepOnlySet": true,
+              "assignments": [
+                {
+                  "name": "title",
+                  "value": "Prepare the release notes"
+                },
+                {
+                  "name": "status",
+                  "value": "Done"
+                },
+                {
+                  "name": "note",
+                  "value": "Published on the website."
+                }
+              ]
+            }
+          },
+          {
+            "id": "find",
+            "type": "tenantpkg.capacities.capacities.api@2.0.0:023775a0c2bcac35f762ca1445da0e23ef89ed1a3bd857555e89b78e2600af51",
+            "position": {
+              "x": 540,
+              "y": 0
+            },
+            "config": {
+              "resource": "space",
+              "operation": "browse",
+              "credential": "rustmation:credential:0",
+              "browseFor": "objects",
+              "browseStructure": "RootTask",
+              "searchText": "{{ $json.title }}",
+              "pick": "{{ $json.title }}"
+            }
+          },
+          {
+            "id": "update",
+            "type": "tenantpkg.capacities.capacities.api@2.0.0:023775a0c2bcac35f762ca1445da0e23ef89ed1a3bd857555e89b78e2600af51",
+            "position": {
+              "x": 810,
+              "y": 0
+            },
+            "config": {
+              "resource": "tasks",
+              "operation": "updateTask",
+              "credential": "rustmation:credential:0",
+              "objectId": "{{ $json.id }}",
+              "taskStatus": "{{ $('change').item.status }}"
+            }
+          },
+          {
+            "id": "notes",
+            "type": "tenantpkg.capacities.capacities.api@2.0.0:023775a0c2bcac35f762ca1445da0e23ef89ed1a3bd857555e89b78e2600af51",
+            "position": {
+              "x": 1080,
+              "y": 0
+            },
+            "config": {
+              "resource": "blocks",
+              "operation": "appendBlocks",
+              "credential": "rustmation:credential:0",
+              "objectId": "{{ $json.id }}",
+              "markdown": "{{ $('change').item.note }}"
+            },
+            "name": "Add notes"
+          }
+        ]
+      }
+    }
+  ]
+}
